@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Repeat
@@ -68,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,6 +101,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.R
+import com.example.data.remote.AdaptiveImageQualitySelector
 import com.example.data.remote.IlayImageCache
 import com.example.data.remote.LocalImageQualityMode
 import com.example.data.remote.TranslationResult
@@ -1597,6 +1600,10 @@ private fun MediaTile(
 ) {
     val tileContext = LocalContext.current
     val imageQualityMode = LocalImageQualityMode.current
+    val inlineGifCoordinator = LocalInlineGifCoordinator.current
+    val networkTier = remember(tileContext, imageQualityMode) {
+        AdaptiveImageQualitySelector.detectNetworkTier(tileContext)
+    }
     val mediaUrl = item.thumbnailUrl.ifBlank { item.url }
     val mediaRequest = remember(mediaUrl, tileContext, imageQualityMode) {
         IlayImageCache.cardMediaRequest(
@@ -1606,18 +1613,75 @@ private fun MediaTile(
             mode = imageQualityMode,
         )
     }
+    val (gifStreamUrl, _) = remember(
+        item.id,
+        item.videoUrl,
+        item.dataSaverVideoUrl,
+        imageQualityMode,
+        networkTier,
+    ) {
+        if (item.type == MediaType.GIF && !item.videoUrl.isNullOrBlank()) {
+            AdaptiveImageQualitySelector.selectVideoUrl(
+                media = item,
+                mode = imageQualityMode,
+                networkTier = networkTier,
+                forceOriginal = false,
+            )
+        } else {
+            "" to false
+        }
+    }
+    val canPlayGifInline = item.type == MediaType.GIF && !blurred && gifStreamUrl.isNotBlank()
+    val gifKey = remember(item.id, gifStreamUrl) { "${item.id}|$gifStreamUrl" }
+    var inlineGifFailed by remember(gifKey) { mutableStateOf(false) }
+    val isInlineGifActive = canPlayGifInline && !inlineGifFailed && inlineGifCoordinator.activeGifKey == gifKey
+
+    DisposableEffect(gifKey) {
+        onDispose {
+            inlineGifCoordinator.stop(gifKey)
+        }
+    }
+
     Box(
         modifier = modifier
             .clipToBounds()
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
+            .clickable(
+                onClickLabel = when {
+                    isInlineGifActive -> stringResource(R.string.cd_pause_gif)
+                    canPlayGifInline && !inlineGifFailed -> stringResource(R.string.cd_play_gif)
+                    else -> null
+                },
+                onClick = {
+                    if (canPlayGifInline && !inlineGifFailed) {
+                        inlineGifCoordinator.toggle(gifKey)
+                    } else {
+                        onClick()
+                    }
+                },
+            )
+            .let { base ->
+                if (item.type == MediaType.GIF) base.testTag("media_gif_tile_${item.id}") else base
+            },
     ) {
-        AsyncImage(
-            model = mediaRequest,
-            contentDescription = item.altText.ifBlank { "Attached media" },
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (isInlineGifActive) {
+            IlayInlineGifPlayer(
+                gifKey = gifKey,
+                mediaId = item.id,
+                streamUrl = gifStreamUrl,
+                thumbnailRequest = mediaRequest,
+                contentDescription = item.altText.ifBlank { stringResource(R.string.gif_badge) },
+                onPlaybackFailed = { inlineGifFailed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AsyncImage(
+                model = mediaRequest,
+                contentDescription = item.altText.ifBlank { "Attached media" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (!blurred && item.altText.isNotBlank()) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -1635,7 +1699,7 @@ private fun MediaTile(
                 )
             }
         }
-        if (item.type == MediaType.VIDEO || item.type == MediaType.GIF) {
+        if (item.type == MediaType.VIDEO || (item.type == MediaType.GIF && !isInlineGifActive)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1647,12 +1711,23 @@ private fun MediaTile(
             ) {
                 Icon(
                     Icons.Filled.PlayArrow,
-                    contentDescription = "Play video",
+                    contentDescription = if (item.type == MediaType.GIF) {
+                        stringResource(R.string.cd_play_gif)
+                    } else {
+                        "Play video"
+                    },
                     tint = Color.White,
                     modifier = Modifier.size(30.dp),
                 )
             }
-            val badge = if (item.type == MediaType.GIF) "GIF" else formatDuration(item.durationMs)
+        }
+        if (item.type == MediaType.VIDEO || item.type == MediaType.GIF) {
+            val badge = when {
+                item.type == MediaType.GIF && isInlineGifActive -> stringResource(R.string.gif_badge)
+                item.type == MediaType.GIF && canPlayGifInline && !inlineGifFailed -> stringResource(R.string.gif_tap_to_play)
+                item.type == MediaType.GIF -> stringResource(R.string.gif_badge)
+                else -> formatDuration(item.durationMs)
+            }
             if (badge.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1667,6 +1742,38 @@ private fun MediaTile(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        if (item.type == MediaType.GIF && !blurred) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        onClickLabel = stringResource(R.string.cd_expand_media),
+                        onClick = {
+                            inlineGifCoordinator.stop(gifKey)
+                            onClick()
+                        },
+                    )
+                    .testTag("gif_expand_button_${item.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.70f),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInFull,
+                        contentDescription = stringResource(R.string.cd_expand_media),
+                        tint = Color.White,
+                        modifier = Modifier
+                            .padding(7.dp)
+                            .size(16.dp),
                     )
                 }
             }

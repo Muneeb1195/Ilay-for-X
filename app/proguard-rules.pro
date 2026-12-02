@@ -29,3 +29,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
+
+# Keep Media3 ExoPlayer / HLS / OkHttp data source runtime reflection classes
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { *; }
+-keep class androidx.media3.ext.okhttp.** { *; }
+-dontwarn androidx.media3.**

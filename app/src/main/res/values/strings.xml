@@ -109,4 +109,24 @@
     <string name="cd_inspector_pin_creator">Pin boost creator</string>
     <string name="cd_inspector_show_less_creator">Show less from creator</string>
     <string name="cd_inspector_reset_creator">Reset creator signals</string>
+    <string name="gif_tap_to_play">GIF · Tap to play</string>
+    <string name="gif_badge">GIF</string>
+    <string name="cd_play_gif">Play GIF inline</string>
+    <string name="cd_pause_gif">Pause GIF</string>
+    <string name="cd_expand_media">Expand to fullscreen</string>
+    <string name="video_error_title">Video playback failed</string>
+    <string name="video_unavailable_title">Video stream unavailable</string>
+    <string name="video_speed_cd">Change playback speed, currently %1$s</string>
+    <string name="nitter_verify_mirror_cta">Verify Mirror</string>
+    <string name="nitter_verify_sheet_title">Verify Mirror</string>
+    <string name="nitter_verify_done_cta">Done</string>
+    <string name="nitter_verify_close_cd">Close mirror verification</string>
+    <string name="nitter_verify_status_prompt">Pass the human check below so Ilay can save clearance cookies for %1$s.</string>
+    <string name="nitter_verify_status_ready">Verification cleared! Reloading %1$s…</string>
+    <string name="nitter_verify_status_waiting">Finish the check on this page first — Ilay will capture cookies automatically.</string>
+    <string name="nitter_verify_banner_title">Verification required on %1$s</string>
+    <string name="nitter_verify_banner_body">Complete the human check in Ilay\'s built-in browser to continue loading posts.</string>
+    <string name="nitter_auto_fallback_title">Auto-Fallback Backup Mirrors</string>
+    <string name="nitter_auto_fallback_subtitle">Automatically rotate across healthy Nitter mirrors if the primary instance is blocked or throttled</string>
+    <string name="nitter_clear_cookies_cta">Clear Cookies</string>
 </resources>

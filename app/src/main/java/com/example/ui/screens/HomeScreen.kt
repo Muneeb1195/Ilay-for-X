@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
@@ -63,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -75,15 +78,19 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.R
@@ -92,11 +99,13 @@ import com.example.data.local.AppPreferences
 import com.example.data.remote.IlayImageCache
 import com.example.data.remote.XApiException
 import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.withFrameNanos
 import com.example.domain.model.FeedType
 import com.example.domain.model.MediaAttachment
 import com.example.domain.model.Tweet
 import com.example.domain.ranking.TweetImpressionEvent
 import com.example.ui.components.IlayCollapsingTopBar
+import com.example.ui.components.IlayCollapsingTopBarScaffold
 import com.example.ui.components.IlayExpressiveTabPill
 import com.example.ui.components.IlayLoadingIndicator
 import com.example.ui.components.IlayPullToRefreshIndicator
@@ -138,6 +147,7 @@ fun HomeScreen(
     onDismissOnboardingHints: () -> Unit = {},
     onDismissStatusBanner: () -> Unit = {},
     onApplyPendingBackgroundPosts: () -> Unit = {},
+    onVerifyMirror: () -> Unit = {},
     scrollToTopTrigger: Int = 0,
 ) {
     val chromeState = LocalIlayChromeState.current
@@ -148,6 +158,8 @@ fun HomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var lastHandledScrollTrigger by rememberSaveable { mutableIntStateOf(scrollToTopTrigger) }
+    var lastHandledFeedScrollNonce by rememberSaveable { mutableLongStateOf(uiState.scrollToTopNonce) }
+    var activeScrollToTopJob by remember { mutableStateOf<Job?>(null) }
 
     val latestTweets by rememberUpdatedState(uiState.tweets)
     val latestRecordImpressions by rememberUpdatedState(onRecordImpressions)
@@ -240,15 +252,48 @@ fun HomeScreen(
         }
     }
 
+    fun triggerScrollToTop(immediateSnapOnBusy: Boolean) {
+        chromeState.expand()
+        if (latestTweets.isEmpty()) return
+        val wasScrolling = activeScrollToTopJob?.isActive == true
+        activeScrollToTopJob?.cancel()
+        activeScrollToTopJob = scope.launch {
+            withFrameNanos { }
+            if (immediateSnapOnBusy && wasScrolling) {
+                listState.scrollToItem(0, 0)
+            } else {
+                if (listState.firstVisibleItemIndex > 10) {
+                    listState.scrollToItem(8, 0)
+                }
+                listState.animateScrollToItem(0, 0)
+                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                    listState.scrollToItem(0, 0)
+                }
+            }
+            chromeState.expand()
+        }
+    }
+
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > lastHandledScrollTrigger) {
             lastHandledScrollTrigger = scrollToTopTrigger
-            if (uiState.tweets.isNotEmpty()) {
-                if (listState.firstVisibleItemIndex > 12) {
-                    listState.scrollToItem(10)
-                }
-                listState.animateScrollToItem(0)
-            }
+            triggerScrollToTop(immediateSnapOnBusy = true)
+        }
+    }
+
+    LaunchedEffect(uiState.scrollToTopNonce, uiState.tweets.firstOrNull()?.id) {
+        if (uiState.scrollToTopNonce > lastHandledFeedScrollNonce) {
+            lastHandledFeedScrollNonce = uiState.scrollToTopNonce
+            triggerScrollToTop(immediateSnapOnBusy = false)
+        }
+    }
+
+    // Never leave floating bottom bar or top bar collapsed when user reaches the very top
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 4
+        }.distinctUntilChanged().collect { atTop ->
+            if (atTop) chromeState.expand()
         }
     }
 
@@ -268,118 +313,112 @@ fun HomeScreen(
             }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        IlayCollapsingTopBar(
-            title = stringResource(R.string.app_name),
-            subtitle = activeAccount?.let { "@${it.handle}" },
-            collapseProgress = chromeState.collapseProgress,
-            navigationIcon = {
-                val openOwnProfileLabel = stringResource(R.string.action_open_own_profile)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            onClick = onOpenAccountSwitcher,
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onOpenOwnProfile()
-                            },
-                            onLongClickLabel = openOwnProfileLabel,
-                        )
-                        .testTag("account_switcher_avatar")
-                ) {
-                    UserAvatar(
-                        url = activeAccount?.avatarUrl.orEmpty(),
-                        displayName = activeAccount?.displayName ?: "I",
-                        size = 34.dp,
+    val density = LocalDensity.current
+    val pillTopMarginPx = with(density) { 10.dp.roundToPx() }
+    val showStatusBanner = uiState.tweets.isNotEmpty() &&
+        (uiState.statusBannerMessage != null || uiState.rateLimitResetAtEpochMs != null || uiState.challengeRequest != null)
+
+    IlayCollapsingTopBarScaffold(
+        collapseProgress = chromeState.collapseProgress,
+        expandedLayoutKey = activeAccount != null,
+        topBar = {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                IlayCollapsingTopBar(
+                    title = stringResource(R.string.app_name),
+                    subtitle = activeAccount?.let { "@${it.handle}" },
+                    collapseProgress = chromeState.collapseProgress,
+                    navigationIcon = {
+                        val openOwnProfileLabel = stringResource(R.string.action_open_own_profile)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = onOpenAccountSwitcher,
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onOpenOwnProfile()
+                                    },
+                                    onLongClickLabel = openOwnProfileLabel,
+                                )
+                                .testTag("account_switcher_avatar")
+                        ) {
+                            UserAvatar(
+                                url = activeAccount?.avatarUrl.orEmpty(),
+                                displayName = activeAccount?.displayName ?: "I",
+                                size = 34.dp,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = onOpenSearch,
+                            modifier = Modifier.testTag("home_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.cd_open_search),
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = stringResource(R.string.cd_settings),
+                            )
+                        }
+                    },
+                    bottomExpandedContent = {
+                        // MD3 Expressive shape-morphing pill tabs (For You | Following)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FeedType.entries.forEach { feed ->
+                                val selected = uiState.selectedFeed == feed
+                                IlayExpressiveTabPill(
+                                    label = feed.label,
+                                    selected = selected,
+                                    onClick = { onSelectFeed(feed) },
+                                    leadingIcon = if (feed == FeedType.FOR_YOU) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = if (selected) MaterialTheme.colorScheme.tertiary
+                                                else MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    } else null,
+                                    testTag = "feed_tab_${feed.name.lowercase()}",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    },
+                )
+
+                // Subtle non-intrusive bar during silent startup/tab background sync
+                if (uiState.isRefreshing && !uiState.isUserRefreshing) {
+                    LinearProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .testTag("timeline_background_sync_bar"),
                     )
                 }
-            },
-            actions = {
-                IconButton(
-                    onClick = onOpenSearch,
-                    modifier = Modifier.testTag("home_search_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.cd_open_search),
-                    )
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("home_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = stringResource(R.string.cd_settings),
-                    )
-                }
-            },
-            bottomExpandedContent = {
-                // MD3 Expressive shape-morphing pill tabs (For You | Following)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FeedType.entries.forEach { feed ->
-                        val selected = uiState.selectedFeed == feed
-                        IlayExpressiveTabPill(
-                            label = feed.label,
-                            selected = selected,
-                            onClick = { onSelectFeed(feed) },
-                            leadingIcon = if (feed == FeedType.FOR_YOU) {
-                                {
-                                    Icon(
-                                        Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.tertiary
-                                        else MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            } else null,
-                            testTag = "feed_tab_${feed.name.lowercase()}",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            },
-        )
-
-        // Subtle non-intrusive bar during silent startup/tab background sync
-        if (uiState.isRefreshing && !uiState.isUserRefreshing) {
-            LinearProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .testTag("timeline_background_sync_bar"),
-            )
-        }
-
-        // M3E rate-limit countdown or API error notice while keeping cached personal posts intact
-        val showStatusBanner = uiState.tweets.isNotEmpty() &&
-            (uiState.statusBannerMessage != null || uiState.rateLimitResetAtEpochMs != null)
-        AnimatedVisibility(
-            visible = showStatusBanner,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            FeedStatusBanner(
-                message = uiState.statusBannerMessage.orEmpty(),
-                rateLimitResetAtEpochMs = uiState.rateLimitResetAtEpochMs,
-                isAuthError = uiState.isAuthErrorBanner,
-                onRetry = onRefresh,
-                onSignIn = onOpenSignIn,
-                onDismiss = onDismissStatusBanner,
-            )
-        }
-
+            }
+        },
+    ) { expandedTopBarHeight, currentTopBarHeightPx ->
         // Main Feed Content with Material 3 Pull-to-Refresh gesture
         PullToRefreshBox(
             isRefreshing = uiState.isUserRefreshing,
@@ -392,12 +431,13 @@ fun HomeScreen(
                 IlayPullToRefreshIndicator(
                     state = pullToRefreshState,
                     isRefreshing = uiState.isUserRefreshing,
-                    modifier = Modifier.align(Alignment.TopCenter),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, currentTopBarHeightPx()) },
                 )
             },
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .testTag("timeline_pull_to_refresh"),
         ) {
             Box(
@@ -406,14 +446,17 @@ fun HomeScreen(
             ) {
                 when {
                     uiState.isLoading && uiState.tweets.isEmpty() -> {
-                        FeedSkeletonList()
+                        FeedSkeletonList(topPadding = expandedTopBarHeight)
                     }
                     uiState.tweets.isEmpty() -> {
                         FeedEmptyState(
                             errorMessage = uiState.errorMessage,
                             isSignedIn = activeAccount != null,
+                            hasInteractiveChallenge = uiState.challengeRequest != null,
                             onRetry = onRefresh,
+                            onVerifyMirror = onVerifyMirror,
                             onSignIn = onOpenSignIn,
+                            topPadding = expandedTopBarHeight,
                         )
                     }
                     else -> {
@@ -422,8 +465,14 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = 640.dp)
-                                .ilayVerticalScrollIndicator(state = listState),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+                                .ilayVerticalScrollIndicator(
+                                    state = listState,
+                                    topPadding = expandedTopBarHeight + 8.dp,
+                                ),
+                            contentPadding = PaddingValues(
+                                top = expandedTopBarHeight + 4.dp,
+                                bottom = 112.dp,
+                            ),
                         ) {
                             // Public preview banner when not signed in
                             if (activeAccount == null) {
@@ -496,20 +545,40 @@ fun HomeScreen(
                     }
                 }
 
+                // M3E rate-limit countdown or API error notice floating right below the navbar
+                AnimatedVisibility(
+                    visible = showStatusBanner,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, currentTopBarHeightPx()) },
+                ) {
+                    FeedStatusBanner(
+                        message = uiState.statusBannerMessage ?: uiState.challengeRequest?.reason.orEmpty(),
+                        rateLimitResetAtEpochMs = uiState.rateLimitResetAtEpochMs,
+                        isAuthError = uiState.isAuthErrorBanner,
+                        hasInteractiveChallenge = uiState.challengeRequest != null,
+                        onRetry = onRefresh,
+                        onVerifyMirror = onVerifyMirror,
+                        onSignIn = onOpenSignIn,
+                        onDismiss = onDismissStatusBanner,
+                    )
+                }
+
                 // Floating Material 3 pill when StartupPrefetchWorker delivers newer posts in the background
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = uiState.pendingNewPostsCount > 0 && !uiState.isUserRefreshing,
+                    visible = uiState.pendingNewPostsCount > 0 && !uiState.isUserRefreshing && !showStatusBanner,
                     enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
                     exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp),
+                        .offset { IntOffset(0, currentTopBarHeightPx() + pillTopMarginPx) },
                 ) {
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onApplyPendingBackgroundPosts()
-                            scope.launch { listState.animateScrollToItem(0) }
                         },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.tertiary,
@@ -591,7 +660,9 @@ private fun FeedStatusBanner(
     message: String,
     rateLimitResetAtEpochMs: Long?,
     isAuthError: Boolean,
+    hasInteractiveChallenge: Boolean = false,
     onRetry: () -> Unit,
+    onVerifyMirror: () -> Unit = {},
     onSignIn: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -675,6 +746,17 @@ private fun FeedStatusBanner(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+            } else if (hasInteractiveChallenge) {
+                TextButton(
+                    onClick = onVerifyMirror,
+                    modifier = Modifier.testTag("home_status_banner_action"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.nitter_verify_mirror_cta),
+                        color = contentColor,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             } else if (!countdownActive) {
                 TextButton(
                     onClick = onRetry,
@@ -752,7 +834,7 @@ private fun FirstInstallHintPill(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun FeedSkeletonList() {
+private fun FeedSkeletonList(topPadding: Dp = 0.dp) {
     val pulseTransition = rememberInfiniteTransition(label = "skeletonPulse")
     val pulseAlpha by pulseTransition.animateFloat(
         initialValue = 0.45f,
@@ -768,7 +850,12 @@ private fun FeedSkeletonList() {
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = 640.dp)
-            .padding(12.dp)
+            .padding(
+                start = 12.dp,
+                top = topPadding + 12.dp,
+                end = 12.dp,
+                bottom = 112.dp,
+            )
             .alpha(pulseAlpha),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -829,14 +916,22 @@ private fun FeedSkeletonList() {
 private fun FeedEmptyState(
     errorMessage: String?,
     isSignedIn: Boolean,
+    hasInteractiveChallenge: Boolean = false,
     onRetry: () -> Unit,
+    onVerifyMirror: () -> Unit = {},
     onSignIn: () -> Unit,
+    topPadding: Dp = 0.dp,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(28.dp),
+            .padding(
+                start = 28.dp,
+                top = topPadding + 24.dp,
+                end = 28.dp,
+                bottom = 112.dp,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -864,6 +959,21 @@ private fun FeedEmptyState(
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (hasInteractiveChallenge) {
+                Button(
+                    onClick = onVerifyMirror,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("nitter_verify_mirror_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Security,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.nitter_verify_mirror_cta))
+                }
+            }
             FilledTonalButton(
                 onClick = onRetry,
                 shape = CircleShape,
@@ -871,7 +981,7 @@ private fun FeedEmptyState(
             ) {
                 Text("Refresh")
             }
-            if (!isSignedIn) {
+            if (!isSignedIn && !hasInteractiveChallenge) {
                 Button(
                     onClick = onSignIn,
                     shape = CircleShape,

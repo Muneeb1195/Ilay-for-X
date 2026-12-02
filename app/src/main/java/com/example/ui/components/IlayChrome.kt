@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -42,6 +43,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -65,6 +68,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -221,7 +225,7 @@ fun IlayFloatingBottomBar(
                                 selected = isSelected
                             }
                             .clickable(
-                                enabled = barAlpha > 0.1f,
+                                enabled = barAlpha > 0.04f,
                                 role = Role.Tab,
                                 onClickLabel = item.label,
                             ) { onSelect(item.route) }
@@ -279,6 +283,71 @@ fun IlayFloatingBottomBar(
  */
 internal fun computeTopBarColorProgress(collapseProgress: Float): Float =
     FastOutSlowInEasing.transform(collapseProgress.coerceIn(0f, 1f))
+
+/**
+ * Overlay container that decouples [IlayCollapsingTopBar] height animations from the scrolling
+ * content underneath:
+ * - [topBar] floats on top of [content] (`zIndex = 2f`), so collapsing/expanding the navbar never
+ *   pushes or pulls feed items, empty states, or skeletons vertically.
+ * - [expandedTopBarHeight] captures the bar's expanded height (when `collapseProgress <= 0.05f` and
+ *   keyed by [expandedLayoutKey] + container width/density) and stays invariant throughout scroll
+ *   collapse/expand transitions so item 0 rests cleanly below the expanded navbar at `scroll == 0`.
+ * - [currentTopBarHeightPx] is a lightweight state reader for placement-phase offsets (e.g.
+ *   pull-to-refresh indicators or floating "N new posts" pills) without recomposing scroll lists.
+ */
+@Composable
+fun IlayCollapsingTopBarScaffold(
+    collapseProgress: Float,
+    topBar: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    expandedLayoutKey: Any? = Unit,
+    content: @Composable (expandedTopBarHeight: Dp, currentTopBarHeightPx: () -> Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    val heightHolder = remember(expandedLayoutKey, density.density, density.fontScale) {
+        object {
+            var maxExpandedPx: Int = 0
+            var lastWidthPx: Int = -1
+            var lastReportedCurrentPx: Int = -1
+        }
+    }
+    val currentHeightPxState = remember { mutableIntStateOf(0) }
+    val currentHeightReader = remember { { currentHeightPxState.intValue } }
+
+    SubcomposeLayout(modifier = modifier.fillMaxSize()) { constraints ->
+        if (heightHolder.lastWidthPx != constraints.maxWidth) {
+            heightHolder.lastWidthPx = constraints.maxWidth
+            heightHolder.maxExpandedPx = 0
+        }
+
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val topBarPlaceables = subcompose("topBar", topBar).map { it.measure(looseConstraints) }
+        val currentBarHeight = topBarPlaceables.maxOfOrNull { it.height } ?: 0
+
+        if (collapseProgress <= 0.05f) {
+            if (currentBarHeight > heightHolder.maxExpandedPx) {
+                heightHolder.maxExpandedPx = currentBarHeight
+            }
+        } else if (heightHolder.maxExpandedPx == 0) {
+            heightHolder.maxExpandedPx = currentBarHeight
+        }
+
+        if (heightHolder.lastReportedCurrentPx != currentBarHeight) {
+            heightHolder.lastReportedCurrentPx = currentBarHeight
+            currentHeightPxState.intValue = currentBarHeight
+        }
+
+        val expandedTopBarHeightDp = with(density) { heightHolder.maxExpandedPx.toDp() }
+        val contentPlaceables = subcompose("content") {
+            content(expandedTopBarHeightDp, currentHeightReader)
+        }.map { it.measure(constraints) }
+
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            contentPlaceables.forEach { it.placeRelative(0, 0) }
+            topBarPlaceables.forEach { it.placeRelative(0, 0, zIndex = 2f) }
+        }
+    }
+}
 
 /**
  * Ilay top app bar with gentle 75% scroll-shrink (64dp expanded -> 48dp collapsed):

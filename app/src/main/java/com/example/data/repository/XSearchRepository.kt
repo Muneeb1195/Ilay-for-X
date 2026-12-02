@@ -8,6 +8,7 @@ import com.example.data.remote.PublicFallbackClient
 import com.example.data.remote.RequestCoalescer
 import com.example.data.remote.XEndpointRegistry
 import com.example.data.remote.XGraphqlClient
+import com.example.data.remote.findNitterChallengeException
 import com.example.domain.model.SearchTab
 import com.example.domain.model.TimelinePage
 import com.example.domain.model.TrendItem
@@ -126,7 +127,12 @@ class XSearchRepository(
         val statusIdMatch = STATUS_URL_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
         val prefs = preferencesRepository.preferencesFlow.first()
         if (statusIdMatch != null) {
-            return publicClient.fetchPublicTweet("i", statusIdMatch, prefs.customProxyBaseUrl).map { tweet ->
+            return publicClient.fetchPublicTweet(
+                handle = "i",
+                tweetId = statusIdMatch,
+                customProxyBaseUrl = prefs.customProxyBaseUrl,
+                autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+            ).map { tweet ->
                 TimelinePage(
                     tweets = listOf(tweet),
                     isFromPublicFallback = true,
@@ -154,12 +160,13 @@ class XSearchRepository(
             }
         }
 
-        // 2. Unified Nitter fallback search (default https://nitter.netbub.com or custom Settings URL)
+        // 2. Unified Nitter fallback search (challenge-resilient mirrors + Anubis PoW + auto-fallback)
         val publicGlobal = publicClient.searchPublicGlobalTweets(
             query = trimmed,
             tab = tab,
             customProxyBaseUrl = prefs.customProxyBaseUrl,
             cursor = cursor,
+            autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
         )
         if (publicGlobal.isSuccess && publicGlobal.getOrNull()?.tweets.orEmpty().isNotEmpty()) {
             val page = publicGlobal.getOrThrow()
@@ -169,8 +176,10 @@ class XSearchRepository(
             return Result.success(page)
         }
 
+        val challengeErr = publicGlobal.exceptionOrNull()?.findNitterChallengeException()
+
         // 3. Offline / Guest / Fallback: filter cached tweet CONTENT (uses 20s in-memory snapshot)
-        if (cursor == null) {
+        if (cursor == null && challengeErr == null) {
             val localMatches = searchCachedTweetContent(trimmed, tab)
             if (localMatches.isNotEmpty()) {
                 return Result.success(
@@ -185,6 +194,10 @@ class XSearchRepository(
                     )
                 )
             }
+        }
+
+        if (challengeErr != null) {
+            return Result.failure(challengeErr)
         }
 
         val message = if (account == null) {
@@ -375,12 +388,19 @@ class XSearchRepository(
         }
 
         val prefs = preferencesRepository.preferencesFlow.first()
-        val nitterUsers = publicClient.searchPublicUsers(trimmed, prefs.customProxyBaseUrl)
-            .getOrNull()
-            .orEmpty()
+        val nitterUsersRes = publicClient.searchPublicUsers(
+            query = trimmed,
+            customProxyBaseUrl = prefs.customProxyBaseUrl,
+            autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+        )
+        val nitterUsers = nitterUsersRes.getOrNull().orEmpty()
         if (nitterUsers.isNotEmpty()) {
             peopleCache.put(cacheKey, nitterUsers)
             return Result.success(nitterUsers)
+        }
+
+        nitterUsersRes.exceptionOrNull()?.findNitterChallengeException()?.let { challengeErr ->
+            return Result.failure(challengeErr)
         }
 
         val tokens = trimmed.removePrefix("@").lowercase().split(WHITESPACE_REGEX).filter { it.isNotBlank() }
@@ -393,14 +413,28 @@ class XSearchRepository(
             }
 
         return if (cachedAuthors.isNotEmpty()) {
-            Result.success(enrichMissingPeopleMetrics(cachedAuthors, prefs.customProxyBaseUrl))
+            Result.success(
+                enrichMissingPeopleMetrics(
+                    users = cachedAuthors,
+                    customProxyBaseUrl = prefs.customProxyBaseUrl,
+                    autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+                )
+            )
         } else {
             val directHandle = trimmed.removePrefix("@")
             if (directHandle.matches(Regex("[A-Za-z0-9_]{1,15}"))) {
-                val pub = publicClient.fetchPublicProfile(directHandle, prefs.customProxyBaseUrl).getOrNull()
+                val pubRes = publicClient.fetchPublicProfile(
+                    handle = directHandle,
+                    customProxyBaseUrl = prefs.customProxyBaseUrl,
+                    autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+                )
+                val pub = pubRes.getOrNull()
                 if (pub != null) {
                     peopleCache.put(cacheKey, listOf(pub))
                     return Result.success(listOf(pub))
+                }
+                pubRes.exceptionOrNull()?.findNitterChallengeException()?.let { challengeErr ->
+                    return Result.failure(challengeErr)
                 }
             }
             Result.failure(IllegalStateException("No people found matching \"$trimmed\"."))
@@ -410,6 +444,7 @@ class XSearchRepository(
     private suspend fun enrichMissingPeopleMetrics(
         users: List<XUser>,
         customProxyBaseUrl: String = "",
+        autoFallbackMirrors: Boolean = true,
     ): List<XUser> = coroutineScope {
         val needsEnrichment = users
             .filter { it.followersCount == 0L && it.followingCount == 0L && it.tweetsCount == 0L }
@@ -418,7 +453,11 @@ class XSearchRepository(
 
         val fetchedByHandle = needsEnrichment.map { candidate ->
             async(Dispatchers.IO) {
-                publicClient.fetchPublicProfile(candidate.handle, customProxyBaseUrl).getOrNull()
+                publicClient.fetchPublicProfile(
+                    handle = candidate.handle,
+                    customProxyBaseUrl = customProxyBaseUrl,
+                    autoFallbackMirrors = autoFallbackMirrors,
+                ).getOrNull()
             }
         }.awaitAll().filterNotNull().associateBy { it.handle.lowercase() }
 

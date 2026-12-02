@@ -1,15 +1,18 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.media.MediaPlayer
 import android.os.Build
-import androidx.core.graphics.drawable.toDrawable
-import androidx.core.net.toUri
-import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.VideoView
+import androidx.annotation.OptIn
+import androidx.core.graphics.drawable.toDrawable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,6 +76,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,10 +97,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -106,6 +111,7 @@ import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.remote.AdaptiveImageQualitySelector
 import com.example.data.remote.IlayImageCache
+import com.example.data.remote.IlayMediaCache
 import com.example.data.remote.ImageUsage
 import com.example.data.remote.LocalImageQualityMode
 import com.example.domain.model.MediaAttachment
@@ -862,6 +868,17 @@ private fun LightboxPhotoPage(
     }
 }
 
+private val PLAYBACK_SPEED_STEPS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f)
+
+private fun formatSpeedBadge(speed: Float): String = when {
+    abs(speed - 1.0f) < 0.01f -> "1x"
+    abs(speed - 1.5f) < 0.01f -> "1.5x"
+    abs(speed - 2.0f) < 0.01f -> "2x"
+    abs(speed - 0.5f) < 0.01f -> "0.5x"
+    else -> "${speed}x"
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun LightboxVideoPage(
     media: MediaAttachment,
@@ -875,89 +892,178 @@ private fun LightboxVideoPage(
     onVerticalDrag: (Float) -> Unit,
     onVerticalDragEnd: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val okHttpClient = LocalMediaOkHttpClient.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val normalizedVideoUrl = remember(videoUrl) { IlayMediaCache.normalizeMediaStreamUrl(videoUrl) }
+
     var isBuffering by remember(media.id) { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember(media.id) { mutableStateOf(false) }
     var videoFailed by remember(media.id) { mutableStateOf(false) }
+    var errorDetail by remember(media.id) { mutableStateOf<String?>(null) }
     var isPlaying by remember(media.id) { mutableStateOf(true) }
     var hasCompleted by remember(media.id) { mutableStateOf(false) }
     var isMuted by remember(media.id) { mutableStateOf(media.type == MediaType.GIF) }
+    var playbackSpeedIndex by remember(media.id) { mutableIntStateOf(0) }
     var currentPositionMs by remember(media.id) { mutableLongStateOf(0L) }
+    var bufferedPositionMs by remember(media.id) { mutableLongStateOf(0L) }
     var durationMs by remember(media.id) { mutableLongStateOf(media.durationMs) }
     var isScrubbing by remember(media.id) { mutableStateOf(false) }
     var scrubFraction by remember(media.id) { mutableFloatStateOf(0f) }
-    var videoViewRef by remember(media.id) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(media.id) { mutableStateOf<MediaPlayer?>(null) }
+    var retryNonce by remember(media.id) { mutableIntStateOf(0) }
+    var loadedUrl by remember(media.id) { mutableStateOf<String?>(null) }
+    var loadedNonce by remember(media.id) { mutableIntStateOf(-1) }
+    var viewportWidthPx by remember(media.id) { mutableIntStateOf(0) }
+
+    val playbackSpeed = PLAYBACK_SPEED_STEPS[playbackSpeedIndex % PLAYBACK_SPEED_STEPS.size]
+    val latestIsActive by rememberUpdatedState(isActivePage)
+
+    val player = remember(media.id) {
+        IlayMediaCache.createExoPlayer(context, okHttpClient).apply {
+            repeatMode = if (media.type == MediaType.GIF) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+            volume = if (media.type == MediaType.GIF) 0f else 1f
+        }
+    }
+
+    // Prepare & load MediaItem only while this page is active in the HorizontalPager
+    LaunchedEffect(player, media.id, normalizedVideoUrl, isActivePage, retryNonce) {
+        if (!isActivePage || normalizedVideoUrl.isBlank()) return@LaunchedEffect
+        val needsReload = loadedUrl != normalizedVideoUrl || loadedNonce != retryNonce
+        if (needsReload) {
+            val resumeMs = if (loadedNonce == retryNonce) currentPositionMs else 0L
+            loadedUrl = normalizedVideoUrl
+            loadedNonce = retryNonce
+            isBuffering = true
+            videoFailed = false
+            errorDetail = null
+            player.setMediaItem(IlayMediaCache.buildMediaItem(media.id, normalizedVideoUrl))
+            if (resumeMs > 0L) {
+                player.seekTo(resumeMs)
+            }
+            player.prepare()
+        }
+        player.playWhenReady = isPlaying && !hasCompleted && !videoFailed
+    }
+
+    // Pause cleanly when swiping away from this pager page
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) {
+            val pos = player.currentPosition
+            if (pos > 0L) currentPositionMs = pos
+            player.playWhenReady = false
+        }
+    }
+
+    // Apply mute & speed dynamically
+    LaunchedEffect(player, isMuted) {
+        player.volume = if (isMuted) 0f else 1f
+    }
+    LaunchedEffect(player, playbackSpeed) {
+        player.setPlaybackSpeed(playbackSpeed)
+    }
+
+    // Poll position/buffered progress cleanly while active and playing
+    LaunchedEffect(player, media.id, isActivePage, isPlaying, videoFailed) {
+        while (isActivePage && !videoFailed) {
+            if (!isScrubbing) {
+                val d = player.duration
+                if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) {
+                    durationMs = d
+                }
+                val p = player.currentPosition.coerceAtLeast(0L)
+                currentPositionMs = if (durationMs > 0L) p.coerceAtMost(durationMs) else p
+                bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L)
+            }
+            delay(if (isPlaying) 150L else 400L)
+        }
+    }
+
+    DisposableEffect(player, media.id, lifecycleOwner) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> isBuffering = true
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                        val d = player.duration
+                        if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) {
+                            durationMs = d
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        if (media.type != MediaType.GIF) {
+                            isPlaying = false
+                            hasCompleted = true
+                            val d = player.duration
+                            if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) {
+                                durationMs = d
+                                currentPositionMs = d
+                            }
+                        }
+                    }
+                    Player.STATE_IDLE -> Unit
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                isBuffering = false
+                hasRenderedFirstFrame = true
+            }
+
+            override fun onIsPlayingChanged(playingNow: Boolean) {
+                if (latestIsActive && !isScrubbing && !hasCompleted) {
+                    isPlaying = playingNow || player.playWhenReady
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                videoFailed = true
+                isPlaying = false
+                errorDetail = error.errorCodeName
+            }
+        }
+        player.addListener(listener)
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                val pos = player.currentPosition
+                if (pos > 0L) currentPositionMs = pos
+                player.playWhenReady = false
+                isPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            player.removeListener(listener)
+            runCatching {
+                player.playWhenReady = false
+                player.release()
+            }
+        }
+    }
 
     val togglePlayPause: () -> Unit = {
         onChromeInteraction()
-        val vv = videoViewRef
-        if (vv != null) {
-            if (isPlaying) {
-                runCatching {
-                    currentPositionMs = vv.currentPosition.toLong()
-                    vv.pause()
-                }
-                isPlaying = false
-            } else {
-                runCatching {
-                    if (hasCompleted) {
-                        currentPositionMs = 0L
-                        vv.seekTo(0)
-                        hasCompleted = false
-                    }
-                    vv.start()
-                }
-                isPlaying = true
+        if (isPlaying) {
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+            player.playWhenReady = false
+            isPlaying = false
+        } else {
+            if (hasCompleted) {
+                currentPositionMs = 0L
+                player.seekTo(0L)
+                hasCompleted = false
             }
-        }
-    }
-
-    // Pause video cleanly when swiping to another page
-    LaunchedEffect(isActivePage) {
-        val vv = videoViewRef
-        if (vv != null) {
-            if (isActivePage && isPlaying && !hasCompleted && !videoFailed) {
-                runCatching { vv.start() }
-            } else if (!isActivePage) {
-                runCatching {
-                    val pos = vv.currentPosition.toLong()
-                    if (pos > 0L) currentPositionMs = pos
-                    if (vv.isPlaying) vv.pause()
-                }
+            if (player.playbackState == Player.STATE_IDLE && normalizedVideoUrl.isNotBlank()) {
+                player.setMediaItem(IlayMediaCache.buildMediaItem(media.id, normalizedVideoUrl))
+                player.prepare()
             }
-        }
-    }
-
-    // Apply mute state dynamically to live MediaPlayer
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        val vol = if (isMuted) 0f else 1f
-        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-    }
-
-    // Poll playback position & duration for the live progress bar and scrubber
-    LaunchedEffect(media.id, isActivePage, isPlaying, videoFailed) {
-        while (isActivePage && isPlaying && !videoFailed) {
-            val vv = videoViewRef
-            if (vv != null && !isScrubbing) {
-                runCatching {
-                    val d = vv.duration.toLong()
-                    if (d > 0L) durationMs = d
-                    val p = vv.currentPosition.toLong()
-                    if (p >= 0L) currentPositionMs = p.coerceAtMost(durationMs.coerceAtLeast(p))
-                }
-            }
-            delay(200L)
-        }
-    }
-
-    DisposableEffect(media.id) {
-        onDispose {
-            runCatching {
-                val pos = videoViewRef?.currentPosition?.toLong() ?: 0L
-                if (pos > 0L) currentPositionMs = pos
-                videoViewRef?.stopPlayback()
-            }
-            videoViewRef = null
-            mediaPlayerRef = null
+            player.playWhenReady = true
+            isPlaying = true
         }
     }
 
@@ -977,8 +1083,25 @@ private fun LightboxVideoPage(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(media.id) {
-                detectTapGestures(onTap = { onToggleChrome() })
+            .onSizeChanged { viewportWidthPx = it.width }
+            .pointerInput(media.id, durationMs, viewportWidthPx) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = { tapOffset ->
+                        if (media.type == MediaType.VIDEO && durationMs > 0L && viewportWidthPx > 0 && !videoFailed) {
+                            onChromeInteraction()
+                            val deltaMs = if (tapOffset.x < viewportWidthPx * 0.45f) -10_000L else 10_000L
+                            val targetMs = (player.currentPosition + deltaMs).coerceIn(0L, durationMs)
+                            currentPositionMs = targetMs
+                            if (targetMs < durationMs - 250L) {
+                                hasCompleted = false
+                            }
+                            player.seekTo(targetMs)
+                        } else {
+                            togglePlayPause()
+                        }
+                    },
+                )
             }
             .pointerInput(media.id) {
                 awaitEachGesture {
@@ -1006,88 +1129,24 @@ private fun LightboxVideoPage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (!videoFailed && videoUrl.isNotBlank()) {
-            AndroidView(
-                factory = { ctx ->
-                    val container = FrameLayout(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        clipChildren = true
-                        clipToPadding = true
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                    }
-                    val videoView = VideoView(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER,
-                        )
-                        videoViewRef = this
-                        tag = videoUrl
-                        setVideoURI(videoUrl.toUri())
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            mp.isLooping = media.type == MediaType.GIF
-                            runCatching { mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) }
-                            val vol = if (isMuted) 0f else 1f
-                            mp.setVolume(vol, vol)
-                            val d = mp.duration.toLong()
-                            if (d > 0L) durationMs = d
-                            if (currentPositionMs > 0L) {
-                                runCatching { seekTo(currentPositionMs.toInt()) }
-                            }
-                            isBuffering = false
-                            if (isActivePage && isPlaying && !hasCompleted) {
-                                start()
-                            }
-                        }
-                        setOnCompletionListener { mp ->
-                            if (media.type != MediaType.GIF) {
-                                isPlaying = false
-                                hasCompleted = true
-                                val d = mp.duration.toLong()
-                                if (d > 0L) {
-                                    durationMs = d
-                                    currentPositionMs = d
-                                }
-                            }
-                        }
-                        setOnInfoListener { _, what, _ ->
-                            when (what) {
-                                MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-                                MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                                MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
-                            }
-                            false
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            isBuffering = false
-                            videoFailed = true
-                            true
-                        }
-                    }
-                    container.addView(videoView)
-                    container
-                },
-                update = { container ->
-                    val videoView = container.getChildAt(0) as? VideoView ?: return@AndroidView
-                    if (videoView.tag != videoUrl) {
-                        runCatching {
-                            val pos = videoView.currentPosition.toLong()
-                            if (pos > 0L) currentPositionMs = pos
-                        }
-                        isBuffering = true
-                        videoFailed = false
-                        videoView.tag = videoUrl
-                        videoView.setVideoURI(videoUrl.toUri())
-                    }
-                },
+        if (!videoFailed && normalizedVideoUrl.isNotBlank()) {
+            IlayTexturePlayerSurface(
+                player = player,
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
                 modifier = Modifier
                     .fillMaxSize()
                     .clipToBounds(),
             )
+
+            // Keep cached thumbnail visible until the first Media3 frame renders (eliminates black flash)
+            if (!hasRenderedFirstFrame && (media.thumbnailUrl.isNotBlank() || media.url.isNotBlank())) {
+                AsyncImage(
+                    model = media.thumbnailUrl.ifBlank { media.url },
+                    contentDescription = media.altText.ifBlank { "Video preview" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             if (isBuffering) {
                 IlayLoadingIndicator(
@@ -1170,7 +1229,7 @@ private fun LightboxVideoPage(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             IconButton(
                                 onClick = togglePlayPause,
@@ -1215,7 +1274,7 @@ private fun LightboxVideoPage(
                                     if (durationMs > 0L && targetMs < durationMs - 250L) {
                                         hasCompleted = false
                                     }
-                                    runCatching { videoViewRef?.seekTo(targetMs.toInt()) }
+                                    player.seekTo(targetMs)
                                     isScrubbing = false
                                     onScrubbingChanged(false)
                                 },
@@ -1237,6 +1296,35 @@ private fun LightboxVideoPage(
                             )
 
                             if (media.type == MediaType.VIDEO) {
+                                val speedLabel = formatSpeedBadge(playbackSpeed)
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            onClickLabel = stringResource(R.string.video_speed_cd, speedLabel),
+                                            onClick = {
+                                                onChromeInteraction()
+                                                playbackSpeedIndex = (playbackSpeedIndex + 1) % PLAYBACK_SPEED_STEPS.size
+                                            },
+                                        )
+                                        .testTag("lightbox_video_speed_button"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.16f),
+                                    ) {
+                                        Text(
+                                            text = speedLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+
                                 IconButton(
                                     onClick = {
                                         onChromeInteraction()
@@ -1258,29 +1346,62 @@ private fun LightboxVideoPage(
                 }
             }
         } else {
-            // High-res thumbnail fallback when video stream is unavailable
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            // High-res thumbnail + Retry fallback when video stream fails or is unavailable
+            Box(
                 modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    AsyncImage(
-                        model = media.thumbnailUrl.ifBlank { media.url },
-                        contentDescription = media.altText.ifBlank { "Video preview" },
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.72f),
+                AsyncImage(
+                    model = media.thumbnailUrl.ifBlank { media.url },
+                    contentDescription = media.altText.ifBlank { "Video preview" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .testTag("lightbox_video_error_card"),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
                         Text(
-                            text = "Video stream unavailable",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = if (normalizedVideoUrl.isNotBlank()) {
+                                stringResource(R.string.video_error_title)
+                            } else {
+                                stringResource(R.string.video_unavailable_title)
+                            },
+                            style = MaterialTheme.typography.titleSmall,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            textAlign = TextAlign.Center,
                         )
+                        if (!errorDetail.isNullOrBlank()) {
+                            Text(
+                                text = errorDetail!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.7f),
+                            )
+                        }
+                        if (normalizedVideoUrl.isNotBlank()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    videoFailed = false
+                                    errorDetail = null
+                                    isBuffering = true
+                                    isPlaying = true
+                                    hasCompleted = false
+                                    retryNonce++
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("lightbox_video_retry_button"),
+                            ) {
+                                Text(stringResource(R.string.action_retry))
+                            }
+                        }
                     }
                 }
             }

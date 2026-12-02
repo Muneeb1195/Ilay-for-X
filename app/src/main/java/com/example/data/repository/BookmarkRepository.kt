@@ -49,6 +49,12 @@ class BookmarkRepository(
         isSyncedWithX: Boolean = false,
     ): Tweet = withContext(Dispatchers.IO) {
         val marked = tweet.copy(viewerState = tweet.viewerState.copy(isBookmarked = true))
+        val existing = bookmarkDao.findById(marked.id)
+        val newestExisting = bookmarkDao.getNewestSavedAtEpochMs() ?: 0L
+        val monotonicSavedAt = maxOf(System.currentTimeMillis(), newestExisting + 1L)
+        val effectiveFolder = existing?.folderTag?.takeIf {
+            it.isNotBlank() && it != "Synced from X" && it != "Saved"
+        } ?: folderTag
         bookmarkDao.upsert(
             BookmarkEntity(
                 tweetId = marked.id,
@@ -56,18 +62,19 @@ class BookmarkRepository(
                 authorName = marked.author.displayName,
                 textSearchable = buildSearchableText(marked),
                 tweetJson = tweetAdapter.toJson(marked),
-                folderTag = folderTag,
-                isSyncedWithX = isSyncedWithX,
+                folderTag = effectiveFolder,
+                isSyncedWithX = isSyncedWithX || (existing?.isSyncedWithX == true),
+                savedAtEpochMs = monotonicSavedAt,
             )
         )
         marked
     }
 
     /**
-     * Persists a page of remote bookmarks while strictly preserving newest-to-oldest order.
-     * - On Page 1 ([appendOlderPage] == false): atomically replaces previously synced X rows
-     *   with strictly descending timestamps so stale/inverted rows can never corrupt ordering,
-     *   while preserving offline-only local bookmarks (`isSyncedWithX = false`).
+     * Persists a page of remote bookmarks while strictly preserving newest-to-oldest order
+     * and never unloading previously synced Page 2+ (40+) bookmarks.
+     * - On Page 1 ([appendOlderPage] == false): upserts the newest batch strictly above all older
+     *   rows already stored in Room (`topEpochMs - index`) while retaining older rows and custom folders.
      * - On Page 2+ ([appendOlderPage] == true): skips already-stored tweet IDs to avoid
      *   cursor-boundary reordering and assigns timestamps strictly older than the oldest row.
      */
@@ -82,10 +89,20 @@ class BookmarkRepository(
         val now = System.currentTimeMillis()
 
         if (!appendOlderPage) {
-            val existingFolderById = bookmarkDao.getAllOnce().associate { it.tweetId to it.folderTag }
+            val existingRows = bookmarkDao.getAllOnce()
+            val existingById = existingRows.associateBy { it.tweetId }
+            val page1Ids = distinctTweets.mapTo(HashSet(distinctTweets.size)) { it.id }
+            val olderMaxEpochMs = existingRows
+                .asSequence()
+                .filter { it.tweetId !in page1Ids }
+                .maxOfOrNull { it.savedAtEpochMs } ?: 0L
+            // Guarantee even the last item on Page 1 sits strictly above all retained older rows.
+            val topEpochMs = maxOf(now, olderMaxEpochMs + distinctTweets.size.toLong() + 2L)
+
             val rows = distinctTweets.mapIndexed { index, t ->
                 val marked = t.copy(viewerState = t.viewerState.copy(isBookmarked = true))
-                val existingFolder = existingFolderById[marked.id]
+                val existing = existingById[marked.id]
+                val existingFolder = existing?.folderTag
                 val effectiveFolder = when {
                     !existingFolder.isNullOrBlank() &&
                         existingFolder != "Synced from X" &&
@@ -99,16 +116,11 @@ class BookmarkRepository(
                     textSearchable = buildSearchableText(marked),
                     tweetJson = tweetAdapter.toJson(marked),
                     folderTag = effectiveFolder,
-                    isSyncedWithX = isSyncedWithX,
-                    // Strictly descending timestamps guarantee index 0 (most recently bookmarked) always renders first
-                    savedAtEpochMs = now - (index.toLong() * 1_000L),
+                    isSyncedWithX = isSyncedWithX || (existing?.isSyncedWithX == true),
+                    savedAtEpochMs = topEpochMs - index.toLong(),
                 )
             }
-            if (isSyncedWithX) {
-                bookmarkDao.replaceSyncedBookmarks(rows)
-            } else {
-                bookmarkDao.upsertAll(rows)
-            }
+            bookmarkDao.upsertAll(rows)
             return@withContext rows.size
         }
 
@@ -117,7 +129,7 @@ class BookmarkRepository(
         if (newOlderTweets.isEmpty()) return@withContext 0
 
         val oldestExisting = bookmarkDao.getOldestSavedAtEpochMs() ?: now
-        val baseEpochMs = minOf(now, oldestExisting) - 10_000L
+        val baseEpochMs = minOf(now, oldestExisting) - 1L
         val rows = newOlderTweets.mapIndexed { index, t ->
             val marked = t.copy(viewerState = t.viewerState.copy(isBookmarked = true))
             BookmarkEntity(
@@ -128,7 +140,7 @@ class BookmarkRepository(
                 tweetJson = tweetAdapter.toJson(marked),
                 folderTag = folderTag,
                 isSyncedWithX = isSyncedWithX,
-                savedAtEpochMs = baseEpochMs - (index.toLong() * 1_000L),
+                savedAtEpochMs = baseEpochMs - index.toLong(),
             )
         }
         bookmarkDao.upsertAll(rows)

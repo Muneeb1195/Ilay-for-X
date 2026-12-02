@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -30,12 +31,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +58,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,12 +66,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.AccountEntity
 import com.example.data.remote.XEndpointRegistry
+import com.example.ui.components.InAppCustomTabsLauncher
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.WebViewLifecycleSupport
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -205,13 +216,44 @@ fun XAuthDialog(
 ) {
     BackHandler(onBack = onDismiss)
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = WebView, 1 = Manual Cookies
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val toolbarArgb = MaterialTheme.colorScheme.surface.toArgb()
+    val isCompatibilityEnvironment = remember { WebViewLifecycleSupport.shouldPreferSoftwareWebViewLayer() }
+    var selectedTab by remember { mutableIntStateOf(if (isCompatibilityEnvironment) 1 else 0) } // 0 = WebView, 1 = Manual Cookies
+    var allowWebViewMount by remember { mutableStateOf(!isCompatibilityEnvironment) }
     var authTokenInput by remember { mutableStateOf("") }
     var ct0Input by remember { mutableStateOf("") }
     var twidInput by remember { mutableStateOf<String?>(null) }
-    var webStatus by remember { mutableStateOf("Sign in to X below — Ilay detects your session automatically.") }
+    var webStatus by remember {
+        mutableStateOf(
+            if (isCompatibilityEnvironment) {
+                "Use Import Cookies or launch the sign-in browser below."
+            } else {
+                "Sign in to X below — Ilay detects your session automatically."
+            }
+        )
+    }
     var capturedOnce by remember { mutableStateOf(false) }
-    var isWebLoading by remember { mutableStateOf(true) }
+    var isWebLoading by remember { mutableStateOf(!isCompatibilityEnvironment) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var crashCount by remember { mutableIntStateOf(0) }
+    var useSoftwareLayer by remember { mutableStateOf(isCompatibilityEnvironment) }
+    var hasExceededCrashLimit by remember { mutableStateOf(false) }
+    var pendingRecoveryOnResume by remember { mutableStateOf(false) }
+    var clearedCookiesOnce by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingRecoveryOnResume) {
+                pendingRecoveryOnResume = false
+                isWebLoading = true
+                webViewGeneration++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun extractTwidUserId(rawTwid: String?): String? {
         if (rawTwid.isNullOrBlank()) return null
@@ -241,7 +283,9 @@ fun XAuthDialog(
         val twidUserId = extractTwidUserId(cookieMap["twid"])
         return if (auth.length >= 16 && ct0.length >= 16) {
             capturedOnce = true
-            onCookiesCaptured(auth, ct0, twidUserId)
+            WebViewLifecycleSupport.postOnMain {
+                onCookiesCaptured(auth, ct0, twidUserId)
+            }
             true
         } else {
             false
@@ -282,7 +326,7 @@ fun XAuthDialog(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                if (selectedTab == 0) {
+                if (selectedTab == 0 && allowWebViewMount) {
                     FilledTonalButton(
                         onClick = {
                             if (!tryExtractCookiesFromManager()) {
@@ -322,7 +366,7 @@ fun XAuthDialog(
             }
 
             if (selectedTab == 0) {
-                if (isWebLoading) {
+                if (allowWebViewMount && isWebLoading && !hasExceededCrashLimit) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 Surface(
@@ -340,83 +384,219 @@ fun XAuthDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-                    DisposableEffect(Unit) {
-                        onDispose {
-                            webViewRef?.apply {
-                                stopLoading()
-                                webViewClient = WebViewClient()
-                                destroy()
+                    if (!allowWebViewMount) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Virtual device compatibility mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Embedded WebView login can terminate on virtualized GPUs. Import your session cookies directly, open X in your system browser, or launch the embedded WebView manually.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = { selectedTab = 1 },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("switch_to_import_cookies_button"),
+                            ) {
+                                Icon(Icons.Outlined.Cookie, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import Cookies (Recommended)")
                             }
-                            webViewRef = null
+                            FilledTonalButton(
+                                onClick = {
+                                    InAppCustomTabsLauncher.openUrl(
+                                        context = context,
+                                        rawUrl = "https://x.com/i/flow/login",
+                                        toolbarColorArgb = toolbarArgb,
+                                        isDarkTheme = true,
+                                    )
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_x_custom_tab_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open X in System Browser")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    isWebLoading = true
+                                    webStatus = "Sign in to X below — Ilay detects your session automatically."
+                                    allowWebViewMount = true
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("launch_embedded_x_webview_button"),
+                            ) {
+                                Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Launch Embedded WebView")
+                            }
+                        }
+                    } else if (hasExceededCrashLimit) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "X sign-in browser stopped unexpectedly.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Reload in compatibility mode or switch to Import Cookies.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        crashCount = 0
+                                        useSoftwareLayer = true
+                                        hasExceededCrashLimit = false
+                                        isWebLoading = true
+                                        webStatus = "Sign in to X below — Ilay detects your session automatically."
+                                        webViewGeneration++
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reload Browser")
+                                }
+                                FilledTonalButton(
+                                    onClick = { selectedTab = 1 },
+                                    shape = CircleShape,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Import Cookies")
+                                }
+                            }
+                        }
+                    } else {
+                        key(webViewGeneration) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                        )
+                                        isFocusable = true
+                                        isFocusableInTouchMode = true
+                                        WebViewLifecycleSupport.configureStability(
+                                            webView = this,
+                                            useSoftwareLayer = useSoftwareLayer,
+                                        )
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.javaScriptCanOpenWindowsAutomatically = true
+                                        settings.setSupportMultipleWindows(false)
+                                        settings.userAgentString = XEndpointRegistry.WEB_USER_AGENT
+                                        val cm = CookieManager.getInstance()
+                                        cm.setAcceptCookie(true)
+                                        cm.setAcceptThirdPartyCookies(this, true)
+                                        webChromeClient = WebChromeClient()
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                tryExtractCookiesFromManager()
+                                                return false
+                                            }
+
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                if (WebViewLifecycleSupport.isWebViewDestroyed(view)) return
+                                                isWebLoading = false
+                                                if (tryExtractCookiesFromManager()) {
+                                                    webStatus = "Session detected! Syncing your X profile…"
+                                                }
+                                            }
+
+                                            override fun onReceivedError(
+                                                view: WebView?,
+                                                request: WebResourceRequest?,
+                                                error: WebResourceError?
+                                            ) {
+                                                if (request?.isForMainFrame == true) {
+                                                    isWebLoading = false
+                                                    webStatus = "X login page could not load (${error?.description ?: "network error"}). You can switch to Import Cookies."
+                                                }
+                                            }
+
+                                            override fun onRenderProcessGone(
+                                                view: WebView?,
+                                                detail: android.webkit.RenderProcessGoneDetail?
+                                            ): Boolean {
+                                                isWebLoading = false
+                                                WebViewLifecycleSupport.destroyWebViewSafely(view)
+                                                val wasSoftware = useSoftwareLayer
+                                                useSoftwareLayer = true
+                                                val nextCrashes = crashCount + 1
+                                                crashCount = nextCrashes
+                                                if (!wasSoftware && nextCrashes == 1) {
+                                                    webStatus = "WebView renderer restarted — reloading in compatibility mode…"
+                                                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                                        isWebLoading = true
+                                                        webViewGeneration++
+                                                    } else {
+                                                        pendingRecoveryOnResume = true
+                                                    }
+                                                } else {
+                                                    hasExceededCrashLimit = true
+                                                    webStatus = "WebView renderer stopped on this page. Tap Reload Browser or Import Cookies."
+                                                }
+                                                return true
+                                            }
+                                        }
+                                        if (!clearedCookiesOnce) {
+                                            clearedCookiesOnce = true
+                                            listOf("auth_token", "ct0", "twid").forEach { name ->
+                                                cm.setCookie("https://x.com", "$name=; Max-Age=0; Path=/; Domain=.x.com; Secure")
+                                                cm.setCookie("https://twitter.com", "$name=; Max-Age=0; Path=/; Domain=.twitter.com; Secure")
+                                            }
+                                            cm.flush()
+                                        }
+                                        post {
+                                            if (!WebViewLifecycleSupport.isWebViewDestroyed(this)) {
+                                                loadUrl("https://x.com/i/flow/login")
+                                            }
+                                        }
+                                    }
+                                },
+                                onRelease = { view ->
+                                    WebViewLifecycleSupport.destroyWebViewSafely(view)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.javaScriptCanOpenWindowsAutomatically = true
-                                settings.setSupportMultipleWindows(false)
-                                settings.userAgentString = XEndpointRegistry.WEB_USER_AGENT
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
-                                webChromeClient = WebChromeClient()
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        tryExtractCookiesFromManager()
-                                        return false
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        isWebLoading = false
-                                        if (tryExtractCookiesFromManager()) {
-                                            webStatus = "Session detected! Syncing your X profile…"
-                                        }
-                                    }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        if (request?.isForMainFrame == true) {
-                                            isWebLoading = false
-                                            webStatus = "X login page could not load (${error?.description ?: "network error"}). You can switch to Import Cookies."
-                                        }
-                                    }
-
-                                    override fun onRenderProcessGone(
-                                        view: WebView?,
-                                        detail: android.webkit.RenderProcessGoneDetail?
-                                    ): Boolean {
-                                        isWebLoading = false
-                                        webStatus = "WebView renderer restarted. Tap Import Cookies or reopen sign-in."
-                                        return true
-                                    }
-                                }
-                                webViewRef = this
-                                cm.removeAllCookies {
-                                    cm.flush()
-                                    post { loadUrl("https://x.com/i/flow/login") }
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
                 }
             } else {
                 Column(

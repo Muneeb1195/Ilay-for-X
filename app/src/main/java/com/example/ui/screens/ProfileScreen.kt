@@ -129,6 +129,7 @@ import com.example.ui.components.IlayPullToRefreshIndicator
 import com.example.ui.components.LowPolyBannerArt
 import com.example.ui.components.LowPolyEmptyStateArt
 import com.example.ui.components.LowPolyScene
+import com.example.ui.components.NitterChallengeInlineCard
 import com.example.ui.components.ProfileArticleCard
 import com.example.ui.components.SwipeableTweetCard
 import com.example.ui.components.UserAvatar
@@ -182,6 +183,7 @@ fun ProfileScreen(
     onSelectSearchTab: (SearchTab) -> Unit = {},
     onSubmitSearch: () -> Unit = {},
     onLoadMoreSearch: () -> Unit = {},
+    onVerifyMirror: () -> Unit = {},
 ) {
     var showOverflow by remember { mutableStateOf(false) }
     var showBlockConfirmDialog by remember { mutableStateOf(false) }
@@ -368,21 +370,35 @@ fun ProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .widthIn(max = 600.dp)
                     .verticalScroll(rememberScrollState())
                     .statusBarsPadding()
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = uiState.errorMessage ?: "Profile unavailable",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
+                val challenge = uiState.challengeRequest
+                if (challenge != null) {
+                    NitterChallengeInlineCard(
+                        mirrorHost = challenge.host,
+                        reason = uiState.errorMessage,
+                        onVerifyMirror = onVerifyMirror,
+                        onRetry = onRetry,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                } else {
+                    Text(
+                        text = uiState.errorMessage ?: "Profile unavailable",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onRetry, shape = CircleShape) {
-                        Text("Retry")
+                    if (challenge == null) {
+                        Button(onClick = onRetry, shape = CircleShape) {
+                            Text("Retry")
+                        }
                     }
                     if (isSelfTab) {
                         FilledTonalButton(onClick = onOpenAccountSwitcher, shape = CircleShape) {
@@ -1256,6 +1272,30 @@ fun ProfileScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center,
                                         )
+                                        if (uiState.challengeRequest != null || uiState.errorMessage != null) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (uiState.challengeRequest != null) {
+                                                    Button(
+                                                        onClick = onVerifyMirror,
+                                                        shape = CircleShape,
+                                                        modifier = Modifier.testTag("nitter_verify_mirror_button"),
+                                                    ) {
+                                                        Text(stringResource(R.string.nitter_verify_mirror_cta))
+                                                    }
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = onRetry,
+                                                    shape = CircleShape,
+                                                    modifier = Modifier.testTag("profile_tab_retry_button"),
+                                                ) {
+                                                    Text(stringResource(R.string.action_retry))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

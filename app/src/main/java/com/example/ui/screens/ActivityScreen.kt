@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +40,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
 import com.example.domain.model.NotificationItem
@@ -54,6 +58,7 @@ import com.example.domain.model.NotificationType
 import com.example.domain.model.Tweet
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.IlayCollapsingTopBar
+import com.example.ui.components.IlayCollapsingTopBarScaffold
 import com.example.ui.components.IlayPullToRefreshIndicator
 import com.example.ui.components.LocalIlayChromeState
 import com.example.ui.components.LowPolyEmptyStateArt
@@ -64,6 +69,7 @@ import com.example.ui.theme.LikeRose
 import com.example.ui.theme.RepostEmerald
 import com.example.ui.theme.SoftIndigo
 import com.example.ui.viewmodel.ActivityUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,46 +84,55 @@ fun ActivityScreen(
 ) {
     val chromeState = LocalIlayChromeState.current
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        IlayCollapsingTopBar(
-            title = "Activity",
-            subtitle = "On-demand direct polling · Zero push trackers",
-            collapseProgress = chromeState.collapseProgress,
-            bottomExpandedContent = if (activeAccount != null) {
-                {
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        SegmentedButton(
-                            selected = !uiState.mentionsOnly,
-                            onClick = { onSetMentionsOnly(false) },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                            modifier = Modifier.testTag("activity_tab_all")
+    IlayCollapsingTopBarScaffold(
+        collapseProgress = chromeState.collapseProgress,
+        expandedLayoutKey = activeAccount != null,
+        topBar = {
+            IlayCollapsingTopBar(
+                title = "Activity",
+                subtitle = "On-demand direct polling · Zero push trackers",
+                collapseProgress = chromeState.collapseProgress,
+                bottomExpandedContent = if (activeAccount != null) {
+                    {
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
                         ) {
-                            Text("All Activity")
-                        }
-                        SegmentedButton(
-                            selected = uiState.mentionsOnly,
-                            onClick = { onSetMentionsOnly(true) },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                            modifier = Modifier.testTag("activity_tab_mentions")
-                        ) {
-                            Text("Mentions")
+                            SegmentedButton(
+                                selected = !uiState.mentionsOnly,
+                                onClick = { onSetMentionsOnly(false) },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                modifier = Modifier.testTag("activity_tab_all")
+                            ) {
+                                Text("All Activity")
+                            }
+                            SegmentedButton(
+                                selected = uiState.mentionsOnly,
+                                onClick = { onSetMentionsOnly(true) },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                modifier = Modifier.testTag("activity_tab_mentions")
+                            ) {
+                                Text("Mentions")
+                            }
                         }
                     }
-                }
-            } else {
-                null
-            },
-        )
-
+                } else {
+                    null
+                },
+            )
+        },
+    ) { expandedTopBarHeight, currentTopBarHeightPx ->
         if (activeAccount == null) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(28.dp),
+                    .padding(
+                        start = 28.dp,
+                        top = expandedTopBarHeight + 24.dp,
+                        end = 28.dp,
+                        bottom = 112.dp,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -147,58 +162,77 @@ fun ActivityScreen(
                     Text("Sign in to X")
                 }
             }
-            return
-        }
-
-        val pullRefreshState = rememberPullToRefreshState()
-        PullToRefreshBox(
-            isRefreshing = uiState.isLoading,
-            onRefresh = onRefresh,
-            state = pullRefreshState,
-            indicator = {
-                IlayPullToRefreshIndicator(
-                    state = pullRefreshState,
-                    isRefreshing = uiState.isLoading,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                if (uiState.items.isEmpty() && !uiState.isLoading) {
-                    Column(
+        } else {
+            val pullRefreshState = rememberPullToRefreshState()
+            PullToRefreshBox(
+                isRefreshing = uiState.isLoading,
+                onRefresh = onRefresh,
+                state = pullRefreshState,
+                indicator = {
+                    IlayPullToRefreshIndicator(
+                        state = pullRefreshState,
+                        isRefreshing = uiState.isLoading,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = uiState.errorMessage ?: "All caught up — no recent notifications.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                } else {
-                    val listState = rememberLazyListState()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 640.dp)
-                            .ilayVerticalScrollIndicator(state = listState),
-                        contentPadding = PaddingValues(12.dp, 6.dp, 12.dp, 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(uiState.items, key = { it.id }) { item ->
-                            NotificationRowCard(
-                                item = item,
-                                onOpenProfile = onOpenProfile,
-                                onOpenThread = onOpenThread,
+                            .align(Alignment.TopCenter)
+                            .offset { IntOffset(0, currentTopBarHeightPx()) },
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    if (uiState.items.isEmpty() && !uiState.isLoading) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    start = 32.dp,
+                                    top = expandedTopBarHeight + 24.dp,
+                                    end = 32.dp,
+                                    bottom = 112.dp,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = uiState.errorMessage ?: "All caught up — no recent notifications.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
                             )
+                        }
+                    } else {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(listState) {
+                            snapshotFlow {
+                                listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 4
+                            }.distinctUntilChanged().collect { atTop ->
+                                if (atTop) chromeState.expand()
+                            }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 640.dp)
+                                .ilayVerticalScrollIndicator(
+                                    state = listState,
+                                    topPadding = expandedTopBarHeight + 8.dp,
+                                ),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                top = expandedTopBarHeight + 6.dp,
+                                end = 12.dp,
+                                bottom = 112.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(uiState.items, key = { it.id }) { item ->
+                                NotificationRowCard(
+                                    item = item,
+                                    onOpenProfile = onOpenProfile,
+                                    onOpenThread = onOpenThread,
+                                )
+                            }
                         }
                     }
                 }

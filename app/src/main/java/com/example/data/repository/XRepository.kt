@@ -17,6 +17,9 @@ import com.example.data.local.RecentSearchEntity
 import com.example.data.local.TopicInterestEntity
 import com.example.data.local.UserModerationEntity
 import com.example.data.remote.BoundedTtlCache
+import com.example.data.remote.NitterCookieStore
+import com.example.data.remote.NitterMirrorCoordinator
+import com.example.data.remote.NitterVerificationCoordinator
 import com.example.data.remote.PublicFallbackClient
 import com.example.data.remote.RequestCoalescer
 import com.example.data.remote.TranslationResult
@@ -24,6 +27,7 @@ import com.example.data.remote.XApiException
 import com.example.data.remote.XEndpointRegistry
 import com.example.data.remote.XGraphqlClient
 import com.example.data.remote.XPollParser
+import com.example.data.remote.findNitterChallengeException
 import com.example.domain.model.FeedType
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.Poll
@@ -103,7 +107,14 @@ class XRepository(
     private val userAdapter: JsonAdapter<XUser>,
     val searchRepository: XSearchRepository,
     val bookmarkRepository: BookmarkRepository,
+    val nitterVerificationCoordinator: NitterVerificationCoordinator = NitterVerificationCoordinator(),
 ) {
+    val nitterCookieStore: NitterCookieStore
+        get() = publicClient.cookieStore
+
+    val nitterMirrorCoordinator: NitterMirrorCoordinator
+        get() = publicClient.mirrorCoordinator
+
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // Bounded LRU TTL caches & cancellation-safe in-flight coalescers
@@ -131,7 +142,11 @@ class XRepository(
     private var topicBlendRotationIndex: Int = 0
     private val bookmarksSyncMutex = Mutex()
     @Volatile
+    private var bookmarksCursorAccountId: String? = null
+    @Volatile
     private var bookmarksNextCursor: String? = null
+    @Volatile
+    private var bookmarksExhausted: Boolean = false
 
     val rankingSignals = RankingSignalStore(db)
 
@@ -175,7 +190,9 @@ class XRepository(
         profileTabCache.clear()
         threadCache.clear()
         notificationsCache.clear()
+        bookmarksCursorAccountId = null
         bookmarksNextCursor = null
+        bookmarksExhausted = false
         searchRepository.clearCaches()
         backgroundScope.launch {
             runCatching { preferencesRepository.clearCachedTrendsSnapshot() }
@@ -277,17 +294,27 @@ class XRepository(
                             }
                         }
                     } else {
-                        val publicPage = withTimeoutOrNull(HOME_TIMELINE_BUDGET_MS) {
+                        val publicRes = withTimeoutOrNull(PUBLIC_TIMELINE_BUDGET_MS) {
                             publicClient.fetchPublicDiscoveryFeed(
                                 handles = prefs.publicPreviewHandles,
                                 customProxyBaseUrl = prefs.customProxyBaseUrl,
                                 forceRefresh = forceNetwork,
+                                autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
                             )
                         }
-                        if (publicPage != null && publicPage.tweets.isNotEmpty()) {
-                            Result.success(publicPage)
-                        } else {
-                            Result.failure(IllegalStateException("Unable to load public X timelines. Check your connection or sign in to X."))
+                        when {
+                            publicRes != null && publicRes.isSuccess && publicRes.getOrNull()?.tweets.orEmpty().isNotEmpty() -> {
+                                publicRes
+                            }
+                            publicRes?.exceptionOrNull()?.findNitterChallengeException() != null -> {
+                                publicRes
+                            }
+                            else -> {
+                                Result.failure(
+                                    publicRes?.exceptionOrNull()
+                                        ?: IllegalStateException("Unable to load public X timelines. Check your connection or sign in to X.")
+                                )
+                            }
                         }
                     }
 
@@ -573,11 +600,12 @@ class XRepository(
         val hasRichBlocks = hydratedArticle?.bodyBlocks.orEmpty().size >= 2 ||
             hydratedArticle?.bodyBlocks.orEmpty().any { it.imageUrl.isNotBlank() }
         if (!lookupId.isNullOrBlank() && !hasRichBlocks) {
-            val fx = withTimeoutOrNull(6_000L) {
+            val fx = withTimeoutOrNull(8_000L) {
                 publicClient.fetchPublicTweet(
                     handle = cleanHandle.ifBlank { hydratedTweet?.author?.handle.orEmpty() },
                     tweetId = lookupId,
                     customProxyBaseUrl = prefs.customProxyBaseUrl,
+                    autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
                 )
             }?.getOrNull()
             mergeCandidate(fx)
@@ -708,11 +736,15 @@ class XRepository(
                 handle = authorHandle,
                 tweetId = tweetId,
                 customProxyBaseUrl = prefs.customProxyBaseUrl,
+                autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
             )
             if (publicThread.isSuccess) {
                 val conv = publicThread.getOrThrow()
                 threadCache.put(tweetId, conv)
                 return@withTimeoutOrNull Result.success(conv)
+            }
+            if (publicThread.exceptionOrNull()?.findNitterChallengeException() != null) {
+                return@withTimeoutOrNull publicThread
             }
             null
         }
@@ -842,6 +874,7 @@ class XRepository(
             val publicEnriched = cached ?: publicClient.fetchPublicProfile(
                 handle = account.handle,
                 customProxyBaseUrl = prefs.customProxyBaseUrl,
+                autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
             ).getOrNull()
             val fallbackUser = publicEnriched ?: XUser(
                 id = account.userId,
@@ -870,6 +903,7 @@ class XRepository(
         val fx = publicClient.fetchPublicProfile(
             handle = user.handle,
             customProxyBaseUrl = prefs.customProxyBaseUrl,
+            autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
         ).getOrNull() ?: return user
         return user.copy(
             id = user.id.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: fx.id.ifBlank { user.id },
@@ -931,10 +965,20 @@ class XRepository(
                             if (err is XApiException.AuthOrChallengeError) {
                                 return@coroutineScope Result.failure(err)
                             }
-                            publicClient.fetchPublicProfile(clean, prefs.customProxyBaseUrl, forceRefresh)
+                            publicClient.fetchPublicProfile(
+                                handle = clean,
+                                customProxyBaseUrl = prefs.customProxyBaseUrl,
+                                forceRefresh = forceRefresh,
+                                autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+                            )
                         }
                     } else {
-                        publicClient.fetchPublicProfile(clean, prefs.customProxyBaseUrl, forceRefresh)
+                        publicClient.fetchPublicProfile(
+                            handle = clean,
+                            customProxyBaseUrl = prefs.customProxyBaseUrl,
+                            forceRefresh = forceRefresh,
+                            autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
+                        )
                     }
                 } ?: Result.failure(TimeoutException("Profile lookup timed out"))
 
@@ -1012,7 +1056,12 @@ class XRepository(
                 }
 
                 val result: Result<List<Tweet>> = if (account != null && effectiveUserId.isNotBlank()) {
-                    val gql = graphqlClient.fetchUserTimeline(account, effectiveUserId, operationName)
+                    val gql = graphqlClient.fetchUserTimeline(
+                        account = account,
+                        userId = effectiveUserId,
+                        operationName = operationName,
+                        handle = user.handle,
+                    )
                     val gqlTweets = gql.getOrNull()?.tweets
                         ?.filterNot { it.id.startsWith("profile_") }
                         .orEmpty()
@@ -1024,13 +1073,16 @@ class XRepository(
                             customProxyBaseUrl = prefs.customProxyBaseUrl,
                             tabPath = nitterTabPath,
                             forceRefresh = forceRefresh,
+                            autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
                         ).map { list -> list.filterNot { it.id.startsWith("profile_") } }
                         if (publicRes.isSuccess && publicRes.getOrNull().orEmpty().isNotEmpty()) {
+                            publicRes
+                        } else if (publicRes.exceptionOrNull()?.findNitterChallengeException() != null) {
                             publicRes
                         } else if (gql.isSuccess) {
                             Result.success(gqlTweets)
                         } else {
-                            publicRes
+                            gql.exceptionOrNull()?.let { Result.failure(it) } ?: publicRes
                         }
                     } else {
                         gql.map { page -> page.tweets.filterNot { it.id.startsWith("profile_") } }
@@ -1041,6 +1093,7 @@ class XRepository(
                         customProxyBaseUrl = prefs.customProxyBaseUrl,
                         tabPath = nitterTabPath,
                         forceRefresh = forceRefresh,
+                        autoFallbackMirrors = prefs.autoFallbackNitterMirrors,
                     ).map { list -> list.filterNot { it.id.startsWith("profile_") } }
                 } else {
                     Result.success(emptyList())
@@ -1259,33 +1312,130 @@ class XRepository(
 
     fun hasMoreRemoteBookmarks(): Boolean = !bookmarksNextCursor.isNullOrBlank()
 
+    suspend fun refreshBookmarkPaginationState(): Boolean = withContext(Dispatchers.IO) {
+        val account = db.accountDao().getActiveAccount() ?: return@withContext false
+        if (bookmarksCursorAccountId != account.userId) {
+            val (storedCursor, storedExhausted) = preferencesRepository.getBookmarkPaginationState(account.userId)
+            bookmarksCursorAccountId = account.userId
+            bookmarksNextCursor = storedCursor
+            bookmarksExhausted = storedExhausted
+        }
+        !bookmarksNextCursor.isNullOrBlank() || !bookmarksExhausted
+    }
+
     /**
-     * Syncs bookmarks from X with full cursor pagination and strict newest-to-oldest ordering.
-     * - When [loadMore] is false, fetches the newest page and stores its bottom cursor.
-     * - When [loadMore] is true, fetches the next older page using the stored cursor and
-     *   appends it strictly below previously synced bookmarks in Room.
+     * Syncs bookmarks from X with persistent cursor pagination and strict newest-to-oldest ordering.
+     * - When [loadMore] is false, fetches the newest Page 1 and merges it above any older (40+)
+     *   bookmarks already synced in Room, preserving deep cursors across syncs and restarts.
+     * - When [loadMore] is true, uses the persisted cursor and advances across duplicate boundary
+     *   pages until unseen older bookmarks are appended or X reports no remaining pages.
      */
     suspend fun syncRemoteBookmarks(loadMore: Boolean = false): Result<BookmarkSyncPage> =
         withContext(Dispatchers.IO) {
             bookmarksSyncMutex.withLock {
                 val account = db.accountDao().getActiveAccount()
                     ?: return@withLock Result.failure(IllegalStateException("Sign in to sync X bookmarks."))
-                val cursorToUse = if (loadMore) {
-                    bookmarksNextCursor ?: return@withLock Result.success(BookmarkSyncPage(0, false))
-                } else {
-                    null
+
+                if (bookmarksCursorAccountId != account.userId) {
+                    val (storedCursor, storedExhausted) = preferencesRepository.getBookmarkPaginationState(account.userId)
+                    bookmarksCursorAccountId = account.userId
+                    bookmarksNextCursor = storedCursor
+                    bookmarksExhausted = storedExhausted
                 }
-                graphqlClient.fetchBookmarks(account = account, cursor = cursorToUse, count = 40).map { page ->
-                    val count = bookmarkRepository.saveAllBookmarks(
+
+                if (!loadMore) {
+                    return@withLock graphqlClient.fetchBookmarks(account = account, cursor = null, count = 40).map { page ->
+                        val count = bookmarkRepository.saveAllBookmarks(
+                            tweets = page.tweets,
+                            folderTag = "Synced from X",
+                            isSyncedWithX = true,
+                            appendOlderPage = false,
+                        )
+                        val pageNext = page.nextCursor?.takeIf { it.isNotBlank() && page.tweets.isNotEmpty() }
+                        val totalSynced = db.bookmarkDao().getSyncedCount()
+                        val pageDistinctSize = page.tweets.distinctBy { it.id }.size
+                        val existingDeepCursor = bookmarksNextCursor?.takeIf { it.isNotBlank() }
+
+                        val resolvedNext: String?
+                        val resolvedExhausted: Boolean
+                        if (totalSynced > pageDistinctSize && pageDistinctSize > 0) {
+                            when {
+                                existingDeepCursor != null -> {
+                                    resolvedNext = existingDeepCursor
+                                    resolvedExhausted = false
+                                }
+                                bookmarksExhausted -> {
+                                    resolvedNext = null
+                                    resolvedExhausted = true
+                                }
+                                else -> {
+                                    resolvedNext = pageNext
+                                    resolvedExhausted = pageNext == null
+                                }
+                            }
+                        } else {
+                            resolvedNext = pageNext
+                            resolvedExhausted = pageNext == null
+                        }
+
+                        bookmarksNextCursor = resolvedNext
+                        bookmarksExhausted = resolvedExhausted
+                        preferencesRepository.setBookmarkPaginationState(
+                            userId = account.userId,
+                            nextCursor = resolvedNext,
+                            exhausted = resolvedExhausted,
+                        )
+                        BookmarkSyncPage(syncedCount = count, hasMore = resolvedNext != null)
+                    }
+                }
+
+                var cursorToUse = bookmarksNextCursor?.takeIf { it.isNotBlank() }
+                if (cursorToUse == null) {
+                    return@withLock BookmarkSyncPage(0, false).let { Result.success(it) }
+                }
+
+                var totalAdded = 0
+                var lastNext: String? = cursorToUse
+                var attempts = 0
+                while (cursorToUse != null && attempts < 5) {
+                    attempts++
+                    val pageResult = graphqlClient.fetchBookmarks(account = account, cursor = cursorToUse, count = 40)
+                    val page = pageResult.getOrElse { err ->
+                        return@withLock if (totalAdded > 0) {
+                            bookmarksNextCursor = cursorToUse
+                            bookmarksExhausted = false
+                            preferencesRepository.setBookmarkPaginationState(
+                                userId = account.userId,
+                                nextCursor = cursorToUse,
+                                exhausted = false,
+                            )
+                            Result.success(BookmarkSyncPage(syncedCount = totalAdded, hasMore = true))
+                        } else {
+                            Result.failure(err)
+                        }
+                    }
+                    val added = bookmarkRepository.saveAllBookmarks(
                         tweets = page.tweets,
                         folderTag = "Synced from X",
                         isSyncedWithX = true,
-                        appendOlderPage = loadMore,
+                        appendOlderPage = true,
                     )
+                    totalAdded += added
                     val next = page.nextCursor?.takeIf { it.isNotBlank() && it != cursorToUse && page.tweets.isNotEmpty() }
-                    bookmarksNextCursor = next
-                    BookmarkSyncPage(syncedCount = count, hasMore = next != null)
+                    lastNext = next
+                    cursorToUse = next
+                    if (added > 0 || next == null) break
                 }
+
+                val exhausted = lastNext == null
+                bookmarksNextCursor = lastNext
+                bookmarksExhausted = exhausted
+                preferencesRepository.setBookmarkPaginationState(
+                    userId = account.userId,
+                    nextCursor = lastNext,
+                    exhausted = exhausted,
+                )
+                Result.success(BookmarkSyncPage(syncedCount = totalAdded, hasMore = lastNext != null))
             }
         }
 
@@ -1755,9 +1905,17 @@ class XRepository(
         threadCache.clear()
     }
 
+    suspend fun clearNitterCookiesAndHealth() {
+        val prefs = preferencesFlow.first()
+        publicClient.cookieStore.clearAll()
+        publicClient.mirrorCoordinator.clearAllHealth(prefs.customProxyBaseUrl)
+        clearPublicFallbackCaches()
+    }
+
     companion object {
         private const val HOME_TIMELINE_BUDGET_MS = 6_500L
-        private const val SCREEN_CHAIN_BUDGET_MS = 6_500L
+        private const val PUBLIC_TIMELINE_BUDGET_MS = 12_000L
+        private const val SCREEN_CHAIN_BUDGET_MS = 12_000L
         private const val FOLLOWING_BLEND_BUDGET_MS = 3_500L
         private const val FOLLOWING_BLEND_CACHE_TTL_MS = 5L * 60L * 1000L
         private const val TOPIC_BLEND_BUDGET_MS = 3_000L

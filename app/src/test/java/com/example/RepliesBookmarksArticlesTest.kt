@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.IlayDatabase
+import com.example.data.remote.IlayMediaCache
+import com.example.data.remote.NitterHtmlParser
 import com.example.data.remote.XGraphqlParser
 import com.example.data.repository.BookmarkRepository
 import com.example.domain.model.Tweet
@@ -249,7 +251,7 @@ class RepliesBookmarksArticlesTest {
             assertTrue(afterPaging[1].first.savedAtEpochMs > afterPaging[2].first.savedAtEpochMs)
             assertTrue(afterPaging[2].first.savedAtEpochMs > afterPaging[3].first.savedAtEpochMs)
 
-            // Organize b2 into a custom folder and verify subsequent Page 1 sync preserves it
+            // Organize b2 into a custom folder and verify subsequent Page 1 sync preserves BOTH the folder and older Page 2+ items
             repo.updateFolderTag("b2", "Reading List")
             repo.saveAllBookmarks(
                 tweets = listOf(sampleTweet("b0", "Brand new bookmark"), sampleTweet("b1", "Most recent"), sampleTweet("b2", "Second recent")),
@@ -259,16 +261,20 @@ class RepliesBookmarksArticlesTest {
             )
 
             val afterResync = repo.observeBookmarks().first()
-            assertEquals(listOf("b0", "b1", "b2"), afterResync.map { it.second.id })
+            assertEquals(listOf("b0", "b1", "b2", "b3", "b4"), afterResync.map { it.second.id })
+            for (i in 0 until afterResync.lastIndex) {
+                assertTrue(afterResync[i].first.savedAtEpochMs > afterResync[i + 1].first.savedAtEpochMs)
+            }
             val b2Row = afterResync.first { it.second.id == "b2" }.first
             assertEquals("Reading List", b2Row.folderTag)
 
-            // Add an offline Saved item and verify folder tab computation & sort order
+            // Add an offline Saved item and verify newest-first order and folder tab counts
             repo.saveBookmark(sampleTweet("local1", "Offline save"), folderTag = "Saved", isSyncedWithX = false)
             val allWithLocal = repo.observeBookmarks().first()
+            assertEquals("local1", allWithLocal.first().second.id)
             val folders = computeBookmarkFolders(allWithLocal)
             assertEquals(
-                listOf("Synced from X" to 2, "Saved" to 1, "Reading List" to 1),
+                listOf("Synced from X" to 4, "Saved" to 1, "Reading List" to 1),
                 folders,
             )
         } finally {
@@ -413,5 +419,25 @@ class RepliesBookmarksArticlesTest {
         genericArticle as InAppLinkDestination.Article
         assertEquals("1909876543210", genericArticle.articleId)
         assertEquals("", genericArticle.authorHandle)
+    }
+
+    @Test
+    fun `IlayMediaCache upgrades cleartext stream urls and preserves query strings`() {
+        assertEquals(
+            "https://video.twimg.com/ext_tw_video/123/pu/vid/avc1/720x1280/clip.mp4?tag=12",
+            IlayMediaCache.normalizeMediaStreamUrl("  http://video.twimg.com/ext_tw_video/123/pu/vid/avc1/720x1280/clip.mp4?tag=12  "),
+        )
+        assertEquals(
+            "https://video.twimg.com/ext_tw_video/456/pu/pl/master.m3u8?variant=1",
+            IlayMediaCache.normalizeMediaStreamUrl("https://video.twimg.com/ext_tw_video/456/pu/pl/master.m3u8?variant=1"),
+        )
+        assertEquals("", IlayMediaCache.normalizeMediaStreamUrl("   "))
+    }
+
+    @Test
+    fun `NitterHtmlParser detects anti-bot and challenge HTML pages`() {
+        assertTrue(NitterHtmlParser.isChallengeOrErrorHtml("<html><title>Just a moment...</title><body>Checking your browser before accessing</body></html>"))
+        assertTrue(NitterHtmlParser.isChallengeOrErrorHtml("<html><body>Making sure you're not a bot · Anubis</body></html>"))
+        assertTrue(!NitterHtmlParser.isChallengeOrErrorHtml("<html><body><div class=\"timeline-item\"><div class=\"tweet-content\">Normal reply</div></div></body></html>"))
     }
 }

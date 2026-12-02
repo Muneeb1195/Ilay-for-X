@@ -42,6 +42,7 @@ data class AppPreferences(
     val blendMultiSourceForYou: Boolean = true,
     val excludeRiskyAndNsfw: Boolean = true,
     val customProxyBaseUrl: String = "",
+    val autoFallbackNitterMirrors: Boolean = true,
     val publicPreviewHandlesCsv: String = "AndroidDev,kotlin,NASA,TheVerge,GitHub,MKBHD",
     val firstInstallEpochMs: Long = 0L,
     val onboardingHintsDismissed: Boolean = false,
@@ -78,6 +79,7 @@ class PreferencesRepository(private val context: Context) {
         val BLEND_MULTI_SOURCE_FOR_YOU = booleanPreferencesKey("blend_multi_source_for_you")
         val EXCLUDE_RISKY_AND_NSFW = booleanPreferencesKey("exclude_risky_and_nsfw")
         val CUSTOM_PROXY_URL = stringPreferencesKey("custom_proxy_url")
+        val AUTO_FALLBACK_NITTER_MIRRORS = booleanPreferencesKey("auto_fallback_nitter_mirrors")
         val PUBLIC_HANDLES = stringPreferencesKey("public_handles")
         val FIRST_INSTALL_EPOCH_MS = longPreferencesKey("first_install_epoch_ms")
         val ONBOARDING_HINTS_DISMISSED = booleanPreferencesKey("onboarding_hints_dismissed")
@@ -116,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
             blendMultiSourceForYou = prefs[Keys.BLEND_MULTI_SOURCE_FOR_YOU] ?: true,
             excludeRiskyAndNsfw = prefs[Keys.EXCLUDE_RISKY_AND_NSFW] ?: true,
             customProxyBaseUrl = prefs[Keys.CUSTOM_PROXY_URL] ?: "",
+            autoFallbackNitterMirrors = prefs[Keys.AUTO_FALLBACK_NITTER_MIRRORS] ?: true,
             publicPreviewHandlesCsv = prefs[Keys.PUBLIC_HANDLES]
                 ?: "AndroidDev,kotlin,NASA,TheVerge,GitHub,MKBHD",
             firstInstallEpochMs = prefs[Keys.FIRST_INSTALL_EPOCH_MS] ?: 0L,
@@ -199,6 +202,10 @@ class PreferencesRepository(private val context: Context) {
         context.ilayPreferencesDataStore.edit { it[Keys.CUSTOM_PROXY_URL] = url.trim() }
     }
 
+    suspend fun setAutoFallbackNitterMirrors(enabled: Boolean) {
+        context.ilayPreferencesDataStore.edit { it[Keys.AUTO_FALLBACK_NITTER_MIRRORS] = enabled }
+    }
+
     suspend fun setPublicPreviewHandlesCsv(csv: String) {
         context.ilayPreferencesDataStore.edit { it[Keys.PUBLIC_HANDLES] = csv.trim() }
     }
@@ -221,6 +228,36 @@ class PreferencesRepository(private val context: Context) {
         context.ilayPreferencesDataStore.edit { prefs ->
             prefs.remove(Keys.CACHED_TRENDS_JSON)
             prefs.remove(Keys.CACHED_TRENDS_TIMESTAMP_MS)
+        }
+    }
+
+    suspend fun getBookmarkPaginationState(userId: String): Pair<String?, Boolean> {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) return null to false
+        val prefs = context.ilayPreferencesDataStore.data.first()
+        val cursor = prefs[stringPreferencesKey("bookmarks_next_cursor_$cleanId")]
+            ?.takeIf { it.isNotBlank() }
+        val exhausted = prefs[booleanPreferencesKey("bookmarks_exhausted_$cleanId")] ?: false
+        return cursor to exhausted
+    }
+
+    suspend fun setBookmarkPaginationState(
+        userId: String,
+        nextCursor: String?,
+        exhausted: Boolean,
+    ) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) return
+        context.ilayPreferencesDataStore.edit { prefs ->
+            val cursorKey = stringPreferencesKey("bookmarks_next_cursor_$cleanId")
+            val exhaustedKey = booleanPreferencesKey("bookmarks_exhausted_$cleanId")
+            val cleanedCursor = nextCursor?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanedCursor != null) {
+                prefs[cursorKey] = cleanedCursor
+            } else {
+                prefs.remove(cursorKey)
+            }
+            prefs[exhaustedKey] = exhausted
         }
     }
 }

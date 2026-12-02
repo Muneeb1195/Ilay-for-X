@@ -8,6 +8,9 @@ import com.example.data.local.IlayDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.IlayImageCache
 import com.example.data.remote.LinkPreviewResolver
+import com.example.data.remote.NitterCookieStore
+import com.example.data.remote.NitterMirrorCoordinator
+import com.example.data.remote.NitterVerificationCoordinator
 import com.example.data.remote.PublicFallbackClient
 import com.example.data.remote.XClientTransactionIdProvider
 import com.example.data.remote.XEndpointRegistry
@@ -64,7 +67,14 @@ class AppContainer(application: Application) {
     val endpointRegistry: XEndpointRegistry = XEndpointRegistry(okHttpClient, database.endpointHashDao())
     val txIdProvider: XClientTransactionIdProvider = XClientTransactionIdProvider(application, okHttpClient)
     val graphqlClient: XGraphqlClient = XGraphqlClient(okHttpClient, endpointRegistry, txIdProvider)
-    val publicClient: PublicFallbackClient = PublicFallbackClient(okHttpClient)
+    val nitterCookieStore: NitterCookieStore = NitterCookieStore(application)
+    val nitterMirrorCoordinator: NitterMirrorCoordinator = NitterMirrorCoordinator()
+    val nitterVerificationCoordinator: NitterVerificationCoordinator = NitterVerificationCoordinator()
+    val publicClient: PublicFallbackClient = PublicFallbackClient(
+        okHttpClient = okHttpClient,
+        cookieStore = nitterCookieStore,
+        mirrorCoordinator = nitterMirrorCoordinator,
+    )
     val linkPreviewResolver: LinkPreviewResolver = LinkPreviewResolver(okHttpClient)
     val localRanker: LocalForYouRanker = LocalForYouRanker()
 
@@ -92,6 +102,7 @@ class AppContainer(application: Application) {
         userAdapter = userAdapter,
         searchRepository = searchRepository,
         bookmarkRepository = bookmarkRepository,
+        nitterVerificationCoordinator = nitterVerificationCoordinator,
     )
 
     init {

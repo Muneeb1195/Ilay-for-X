@@ -293,6 +293,7 @@ class XEndpointRegistry(
 
     private suspend fun scanLiveXWebBundles(out: ConcurrentHashMap<String, DiscoveredOp>) = coroutineScope {
         val pages = listOf(
+            "https://x.com/X/with_replies",
             "https://x.com/search?q=news&src=typed_query",
             "https://x.com/explore",
             "https://x.com/?mx=2",
@@ -308,6 +309,8 @@ class XEndpointRegistry(
                     name.contains("search", ignoreCase = true) ||
                     name.contains("explore", ignoreCase = true) ||
                     name.contains("profile", ignoreCase = true) ||
+                    name.contains("user", ignoreCase = true) ||
+                    name.contains("repl", ignoreCase = true) ||
                     name.contains("bookmark", ignoreCase = true) ||
                     name.contains("article", ignoreCase = true) ||
                     name.contains("endpoint", ignoreCase = true) ||
@@ -337,7 +340,12 @@ class XEndpointRegistry(
                 matcher.group(1)?.let { scriptUrls.add(it) }
             }
             extractChunkUrls(html, scriptUrls)
-            if (scriptUrls.any { it.contains("/main.") || it.contains("Search", ignoreCase = true) }) {
+            val hasMain = scriptUrls.any { it.contains("/main.") }
+            val hasSearch = scriptUrls.any { it.contains("Search", ignoreCase = true) }
+            val hasProfile = scriptUrls.any {
+                it.contains("Profile", ignoreCase = true) || it.contains("User", ignoreCase = true)
+            }
+            if (hasMain && hasSearch && hasProfile) {
                 break
             }
         }
@@ -345,12 +353,13 @@ class XEndpointRegistry(
         val initialQueue = scriptUrls.sortedBy { url ->
             when {
                 url.contains("Search", ignoreCase = true) -> 0
-                url.contains("/main.") -> 1
-                url.contains("/api.") -> 2
-                url.contains("shared") || url.contains("vendor") -> 3
-                else -> 4
+                url.contains("Profile", ignoreCase = true) || url.contains("User", ignoreCase = true) -> 1
+                url.contains("/main.") -> 2
+                url.contains("/api.") -> 3
+                url.contains("shared") || url.contains("vendor") -> 4
+                else -> 5
             }
-        }.take(10)
+        }.take(14)
 
         val scanned = ConcurrentHashMap.newKeySet<String>()
         val dynamicDiscoveredChunks = ConcurrentHashMap.newKeySet<String>()
@@ -381,15 +390,16 @@ class XEndpointRegistry(
             }
         }.awaitAll()
 
-        // Follow lazy Search / API chunks discovered inside main.*.js concurrently
-        if (!out.containsKey("SearchTimeline") || out.size < 14) {
+        // Follow lazy Search / Profile / API chunks discovered inside main.*.js concurrently
+        if (!out.containsKey("SearchTimeline") || !out.containsKey("UserTweetsAndReplies") || out.size < 16) {
             val lazyPrioritized = dynamicDiscoveredChunks.sortedBy { url ->
                 when {
-                    url.contains("Search", ignoreCase = true) -> 0
-                    url.contains("/api.") -> 1
-                    else -> 2
+                    url.contains("Profile", ignoreCase = true) || url.contains("User", ignoreCase = true) -> 0
+                    url.contains("Search", ignoreCase = true) -> 1
+                    url.contains("/api.") -> 2
+                    else -> 3
                 }
-            }.take(6)
+            }.take(10)
 
             lazyPrioritized.map { chunkUrl ->
                 async(Dispatchers.IO) {

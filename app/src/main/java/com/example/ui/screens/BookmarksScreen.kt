@@ -59,6 +59,7 @@ import com.example.domain.model.MediaAttachment
 import com.example.domain.model.Tweet
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.IlayCollapsingTopBar
+import com.example.ui.components.IlayCollapsingTopBarScaffold
 import com.example.ui.components.IlayContainedLoadingIndicator
 import com.example.ui.components.IlayExpressiveTabPill
 import com.example.ui.components.IlayLoadingIndicator
@@ -123,77 +124,94 @@ fun BookmarksScreen(
             }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        IlayCollapsingTopBar(
-            title = "Bookmarks",
-            subtitle = if (selectedFolder.isNullOrBlank()) {
-                "$totalBookmarkCount saved · Newest bookmarked first"
-            } else {
-                "$selectedFolder (${bookmarks.size}) · Newest first"
-            },
-            collapseProgress = chromeState.collapseProgress,
-            actions = {
-                FilledTonalButton(
-                    onClick = onSyncFromX,
-                    enabled = !isSyncing,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("sync_bookmarks_button"),
-                ) {
-                    if (isSyncing) {
-                        IlayLoadingIndicator(size = 18.dp)
-                    } else {
-                        Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text("Sync X", style = MaterialTheme.typography.labelLarge)
-                }
-            },
-            bottomExpandedContent = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = { Text(stringResource(R.string.bookmarks_search_placeholder)) },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchQueryChange("") }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear filter")
-                                }
-                            }
-                        },
-                        singleLine = true,
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 4
+        }.distinctUntilChanged().collect { atTop ->
+            if (atTop) chromeState.expand()
+        }
+    }
+
+    IlayCollapsingTopBarScaffold(
+        collapseProgress = chromeState.collapseProgress,
+        expandedLayoutKey = totalBookmarkCount > 0,
+        topBar = {
+            IlayCollapsingTopBar(
+                title = "Bookmarks",
+                subtitle = if (selectedFolder.isNullOrBlank()) {
+                    "$totalBookmarkCount saved · Newest bookmarked first"
+                } else {
+                    "$selectedFolder (${bookmarks.size}) · Newest first"
+                },
+                collapseProgress = chromeState.collapseProgress,
+                actions = {
+                    FilledTonalButton(
+                        onClick = onSyncFromX,
+                        enabled = !isSyncing,
                         shape = CircleShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .testTag("bookmarks_search_input"),
-                    )
-
-                    if (totalBookmarkCount > 0) {
-                        BookmarkFolderTabsRow(
-                            folders = folders,
-                            totalCount = totalBookmarkCount,
-                            selectedFolder = selectedFolder,
-                            onSelectFolder = onSelectFolder,
-                        )
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("sync_bookmarks_button"),
+                    ) {
+                        if (isSyncing) {
+                            IlayLoadingIndicator(size = 18.dp)
+                        } else {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sync X", style = MaterialTheme.typography.labelLarge)
                     }
-                }
-            },
-        )
+                },
+                bottomExpandedContent = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = { Text(stringResource(R.string.bookmarks_search_placeholder)) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchQueryChange("") }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear filter")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = CircleShape,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("bookmarks_search_input"),
+                        )
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        if (totalBookmarkCount > 0) {
+                            BookmarkFolderTabsRow(
+                                folders = folders,
+                                totalCount = totalBookmarkCount,
+                                selectedFolder = selectedFolder,
+                                onSelectFolder = onSelectFolder,
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    ) { expandedTopBarHeight, _ ->
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             if (bookmarks.isEmpty() && !isSyncing) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .padding(
+                            start = 32.dp,
+                            top = expandedTopBarHeight + 24.dp,
+                            end = 32.dp,
+                            bottom = 112.dp,
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -227,7 +245,12 @@ fun BookmarksScreen(
                     )
                 }
             } else if (bookmarks.isEmpty() && isSyncing) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = expandedTopBarHeight, bottom = 96.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     IlayContainedLoadingIndicator()
                 }
             } else {
@@ -236,8 +259,14 @@ fun BookmarksScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 640.dp)
-                        .ilayVerticalScrollIndicator(state = listState),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
+                        .ilayVerticalScrollIndicator(
+                            state = listState,
+                            topPadding = expandedTopBarHeight + 8.dp,
+                        ),
+                    contentPadding = PaddingValues(
+                        top = expandedTopBarHeight + 6.dp,
+                        bottom = 112.dp,
+                    ),
                 ) {
                     items(bookmarks, key = { it.first.tweetId }) { (entity, tweet) ->
                         val savedTime = remember(entity.savedAtEpochMs, context) {

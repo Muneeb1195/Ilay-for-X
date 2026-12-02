@@ -83,9 +83,13 @@ import com.example.ui.components.IlayFloatingBottomBar
 import com.example.ui.components.IlayLinkRouter
 import com.example.ui.components.InAppCustomTabsLauncher
 import com.example.ui.components.InAppLinkDestination
+import com.example.ui.components.InlineGifCoordinator
 import com.example.ui.components.LocalIlayChromeState
+import com.example.ui.components.LocalInlineGifCoordinator
+import com.example.ui.components.LocalMediaOkHttpClient
 import com.example.ui.components.LocalTweetCardHost
 import com.example.ui.components.MediaLightboxDialog
+import com.example.ui.components.NitterChallengeDialog
 import com.example.ui.components.PendingDeepLink
 import com.example.ui.components.QuotePostDialog
 import com.example.ui.components.ScreenshotCaptureAction
@@ -211,6 +215,7 @@ fun IlayAppRoot(
     val preferences by feedViewModel.preferences.collectAsStateWithLifecycle()
     val activeAccount by feedViewModel.activeAccount.collectAsStateWithLifecycle()
     val allAccounts by feedViewModel.allAccounts.collectAsStateWithLifecycle()
+    val activeVerificationRequest by container.nitterVerificationCoordinator.activeRequest.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -233,6 +238,13 @@ fun IlayAppRoot(
     val screenshotPreparingMsg = stringResource(R.string.screenshot_preparing)
     val rootScope = rememberCoroutineScope()
     val chromeState = rememberIlayChromeState()
+    val inlineGifCoordinator = remember { InlineGifCoordinator() }
+
+    LaunchedEffect(lightboxMedia) {
+        if (lightboxMedia != null) {
+            inlineGifCoordinator.stop()
+        }
+    }
 
     LaunchedEffect(Unit) {
         feedViewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
@@ -466,6 +478,8 @@ fun IlayAppRoot(
             LocalTweetCardHost provides tweetCardHost,
             LocalIlayChromeState provides chromeState,
             LocalImageQualityMode provides preferences.imageQualityMode,
+            LocalInlineGifCoordinator provides inlineGifCoordinator,
+            LocalMediaOkHttpClient provides container.okHttpClient,
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavigationRail = maxWidth >= 600.dp
@@ -541,6 +555,7 @@ fun IlayAppRoot(
                                     onDismissOnboardingHints = feedViewModel::dismissOnboardingHints,
                                     onDismissStatusBanner = feedViewModel::dismissStatusBanner,
                                     onApplyPendingBackgroundPosts = feedViewModel::applyPendingBackgroundPosts,
+                                    onVerifyMirror = feedViewModel::verifyBlockedMirror,
                                     scrollToTopTrigger = homeScrollToTopNonce,
                                 )
                             }
@@ -582,6 +597,7 @@ fun IlayAppRoot(
                                     onBookmark = exploreViewModel::toggleBookmark,
                                     onOpenMedia = { list, idx -> lightboxMedia = list to idx },
                                     onLoadMore = exploreViewModel::loadMore,
+                                    onVerifyMirror = exploreViewModel::verifyBlockedMirror,
                                 )
                             }
 
@@ -710,6 +726,7 @@ fun IlayAppRoot(
                                     onSelectSearchTab = profileVm::selectSearchTab,
                                     onSubmitSearch = profileVm::submitProfileSearch,
                                     onLoadMoreSearch = profileVm::loadMoreProfileSearch,
+                                    onVerifyMirror = profileVm::verifyBlockedMirror,
                                 )
                             }
 
@@ -780,6 +797,7 @@ fun IlayAppRoot(
                                     onSelectSearchTab = profileVm::selectSearchTab,
                                     onSubmitSearch = profileVm::submitProfileSearch,
                                     onLoadMoreSearch = profileVm::loadMoreProfileSearch,
+                                    onVerifyMirror = profileVm::verifyBlockedMirror,
                                 )
                             }
 
@@ -833,6 +851,8 @@ fun IlayAppRoot(
                                     onReplyFull = ::openReply,
                                     onBookmark = threadVm::toggleBookmark,
                                     onOpenMedia = { list, idx -> lightboxMedia = list to idx },
+                                    onVerifyMirror = threadVm::verifyBlockedMirror,
+                                    onRetry = threadVm::retry,
                                 )
                             }
 
@@ -1028,6 +1048,9 @@ fun IlayAppRoot(
                                 val affinities by settingsViewModel.affinities.collectAsStateWithLifecycle()
                                 val diagnostics by settingsViewModel.endpointDiagnostics.collectAsStateWithLifecycle()
                                 val refreshing by settingsViewModel.isRefreshingRegistry.collectAsStateWithLifecycle()
+                                val activeMirrorUrl by settingsViewModel.activeMirrorUrl.collectAsStateWithLifecycle()
+                                val cooldownMirrorCount by settingsViewModel.cooldownMirrorCount.collectAsStateWithLifecycle()
+                                val mirrorCookieCount by settingsViewModel.mirrorCookieCount.collectAsStateWithLifecycle()
                                 SettingsCategoryScreen(
                                     category = category,
                                     preferences = preferences,
@@ -1062,6 +1085,12 @@ fun IlayAppRoot(
                                     onRefreshRegistry = settingsViewModel::refreshEndpointRegistry,
                                     onOpenAccountSwitcher = { showAccountSwitcher = true },
                                     onOpenInterestInspector = { navController.navigate(NavRoutes.INTEREST_INSPECTOR) },
+                                    activeMirrorUrl = activeMirrorUrl,
+                                    cooldownMirrorCount = cooldownMirrorCount,
+                                    mirrorCookieCount = mirrorCookieCount,
+                                    onSetAutoFallbackMirrors = settingsViewModel::setAutoFallbackNitterMirrors,
+                                    onVerifyActiveMirror = settingsViewModel::verifyActiveMirror,
+                                    onClearMirrorCookies = settingsViewModel::clearNitterCookies,
                                 )
                             }
 
@@ -1215,6 +1244,20 @@ fun IlayAppRoot(
                             }
                         },
                         onDismiss = { showAuthDialog = false },
+                    )
+                }
+
+                activeVerificationRequest?.let { verifyReq ->
+                    NitterChallengeDialog(
+                        request = verifyReq,
+                        cookieStore = container.nitterCookieStore,
+                        mirrorCoordinator = container.nitterMirrorCoordinator,
+                        onVerified = { mirrorUrl ->
+                            container.nitterVerificationCoordinator.markVerified(mirrorUrl)
+                        },
+                        onDismiss = {
+                            container.nitterVerificationCoordinator.dismiss()
+                        },
                     )
                 }
 

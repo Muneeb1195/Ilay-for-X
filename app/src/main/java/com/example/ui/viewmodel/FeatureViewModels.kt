@@ -14,6 +14,10 @@ import com.example.data.local.EndpointHashEntity
 import com.example.data.local.MutedRuleEntity
 import com.example.data.local.RecentSearchEntity
 import com.example.data.local.UserModerationEntity
+import com.example.data.remote.NitterHtmlParser
+import com.example.data.remote.NitterVerificationRequest
+import com.example.data.remote.findNitterChallengeException
+import com.example.data.remote.toVerificationRequest
 import com.example.data.repository.XRepository
 import com.example.domain.model.FeedDensity
 import com.example.domain.model.ImageQualityMode
@@ -72,6 +76,7 @@ data class ExploreUiState(
     val isDebouncing: Boolean = false,
     val hasSearched: Boolean = false,
     val errorMessage: String? = null,
+    val challengeRequest: NitterVerificationRequest? = null,
 )
 
 @OptIn(FlowPreview::class)
@@ -171,6 +176,23 @@ class ExploreViewModel(private val repository: XRepository) : ViewModel() {
                 }
             }
         }
+        viewModelScope.launch {
+            repository.nitterVerificationCoordinator.verifiedHostEvents.collect {
+                if (_uiState.value.challengeRequest != null) {
+                    refresh()
+                }
+            }
+        }
+    }
+
+    fun verifyBlockedMirror() {
+        val req = _uiState.value.challengeRequest ?: return
+        repository.nitterVerificationCoordinator.requestVerification(
+            mirrorBaseUrl = req.mirrorBaseUrl,
+            targetUrl = req.targetUrl,
+            reason = req.reason,
+            userInitiated = true,
+        )
     }
 
     fun ensureLoaded() {
@@ -341,10 +363,12 @@ class ExploreViewModel(private val repository: XRepository) : ViewModel() {
                             isLoading = false,
                             isUserRefreshing = false,
                             errorMessage = null,
+                            challengeRequest = null,
                         )
                     }
                 }
                 .onFailure { err ->
+                    val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
                     _uiState.update {
                         it.copy(
                             peopleResults = if (userInitiated) it.peopleResults else emptyList(),
@@ -355,6 +379,7 @@ class ExploreViewModel(private val repository: XRepository) : ViewModel() {
                             isLoading = false,
                             isUserRefreshing = false,
                             errorMessage = err.message,
+                            challengeRequest = challengeReq,
                         )
                     }
                     if (userInitiated) {
@@ -393,10 +418,12 @@ class ExploreViewModel(private val repository: XRepository) : ViewModel() {
                             isLoading = false,
                             isUserRefreshing = false,
                             errorMessage = null,
+                            challengeRequest = null,
                         )
                     }
                 }
                 .onFailure { err ->
+                    val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
                     _uiState.update {
                         it.copy(
                             tweetResults = if (userInitiated) it.tweetResults else emptyList(),
@@ -407,6 +434,7 @@ class ExploreViewModel(private val repository: XRepository) : ViewModel() {
                             isLoading = false,
                             isUserRefreshing = false,
                             errorMessage = err.message,
+                            challengeRequest = challengeReq,
                         )
                     }
                     if (userInitiated) {
@@ -619,8 +647,17 @@ class BookmarksViewModel(private val repository: XRepository) : ViewModel() {
         } else {
             items.filter { it.first.folderTag.equals(folder, ignoreCase = true) }
         }
-        filtered.sortedByDescending { it.first.savedAtEpochMs }
+        filtered.sortedWith(
+            compareByDescending<Pair<BookmarkEntity, Tweet>> { it.first.savedAtEpochMs }
+                .thenByDescending { it.first.tweetId }
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            _hasMoreRemote.value = repository.refreshBookmarkPaginationState()
+        }
+    }
 
     fun updateSearch(q: String) {
         _searchQuery.value = q
@@ -672,6 +709,7 @@ class BookmarksViewModel(private val repository: XRepository) : ViewModel() {
         if (_isSyncing.value || _isLoadingMore.value || !_hasMoreRemote.value) return
         viewModelScope.launch {
             _isLoadingMore.value = true
+            repository.refreshBookmarkPaginationState()
             val result = if (repository.hasMoreRemoteBookmarks()) {
                 repository.syncRemoteBookmarks(loadMore = true)
             } else {
@@ -685,8 +723,8 @@ class BookmarksViewModel(private val repository: XRepository) : ViewModel() {
             }
             result.onSuccess { page ->
                 _hasMoreRemote.value = page.hasMore
-            }.onFailure {
-                _hasMoreRemote.value = false
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Unable to load older bookmarks")
             }
             _isLoadingMore.value = false
         }
@@ -734,6 +772,7 @@ data class ThreadUiState(
     val quotesLoadedOnce: Boolean = false,
     val quotesError: String? = null,
     val errorMessage: String? = null,
+    val challengeRequest: NitterVerificationRequest? = null,
 )
 
 class ThreadViewModel(private val repository: XRepository) : ViewModel() {
@@ -745,6 +784,8 @@ class ThreadViewModel(private val repository: XRepository) : ViewModel() {
 
     private var loadJob: Job? = null
     private var quotesJob: Job? = null
+    private var lastTweetId: String = ""
+    private var lastAuthorHandle: String = ""
 
     init {
         viewModelScope.launch {
@@ -776,9 +817,34 @@ class ThreadViewModel(private val repository: XRepository) : ViewModel() {
                 }
             }
         }
+        viewModelScope.launch {
+            repository.nitterVerificationCoordinator.verifiedHostEvents.collect {
+                if (_uiState.value.challengeRequest != null && lastTweetId.isNotBlank()) {
+                    load(lastTweetId, lastAuthorHandle, forceRefresh = true)
+                }
+            }
+        }
     }
 
-    fun load(tweetId: String, authorHandle: String = "") {
+    fun verifyBlockedMirror() {
+        val req = _uiState.value.challengeRequest ?: return
+        repository.nitterVerificationCoordinator.requestVerification(
+            mirrorBaseUrl = req.mirrorBaseUrl,
+            targetUrl = req.targetUrl,
+            reason = req.reason,
+            userInitiated = true,
+        )
+    }
+
+    fun retry() {
+        if (lastTweetId.isNotBlank()) {
+            load(lastTweetId, lastAuthorHandle, forceRefresh = true)
+        }
+    }
+
+    fun load(tweetId: String, authorHandle: String = "", forceRefresh: Boolean = false) {
+        lastTweetId = tweetId
+        lastAuthorHandle = authorHandle
         quotesJob?.cancel()
         loadJob?.cancel()
 
@@ -838,7 +904,7 @@ class ThreadViewModel(private val repository: XRepository) : ViewModel() {
                 }
             }
 
-            repository.loadThread(tweetId, authorHandle)
+            repository.loadThread(tweetId, authorHandle, forceRefresh = forceRefresh)
                 .onSuccess { conv ->
                     _uiState.update { cur ->
                         val existingFocal = cur.conversation?.focalTweet
@@ -856,10 +922,12 @@ class ThreadViewModel(private val repository: XRepository) : ViewModel() {
                             isLoading = false,
                             isLoadingReplies = false,
                             errorMessage = null,
+                            challengeRequest = null,
                         )
                     }
                 }
                 .onFailure { err ->
+                    val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
                     _uiState.update { cur ->
                         // Keep seeded focal tweet visible if reply fetch fails instead of blanking the screen
                         cur.copy(
@@ -868,6 +936,7 @@ class ThreadViewModel(private val repository: XRepository) : ViewModel() {
                             errorMessage = if (cur.conversation == null) {
                                 err.message ?: "Unable to load thread"
                             } else null,
+                            challengeRequest = challengeReq,
                         )
                     }
                 }
@@ -992,6 +1061,7 @@ data class ProfileUiState(
     val isLoadingMoreSearch: Boolean = false,
     val hasSearchedProfile: Boolean = false,
     val searchError: String? = null,
+    val challengeRequest: NitterVerificationRequest? = null,
 )
 
 internal fun buildProfileSearchQuery(handle: String, query: String): String {
@@ -1091,7 +1161,10 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
         } else {
             items.filter { it.first.folderTag.equals(folder, ignoreCase = true) }
         }
-        filtered.sortedByDescending { it.first.savedAtEpochMs }
+        filtered.sortedWith(
+            compareByDescending<Pair<BookmarkEntity, Tweet>> { it.first.savedAtEpochMs }
+                .thenByDescending { it.first.tweetId }
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -1106,6 +1179,9 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
     private var lastLoadedHandle: String? = null
 
     init {
+        viewModelScope.launch {
+            _hasMoreRemoteBookmarks.value = repository.refreshBookmarkPaginationState()
+        }
         viewModelScope.launch {
             repository.pollUpdates.collect { update ->
                 fun patch(item: Tweet): Tweet = when {
@@ -1127,6 +1203,23 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                 }
             }
         }
+        viewModelScope.launch {
+            repository.nitterVerificationCoordinator.verifiedHostEvents.collect {
+                if (_uiState.value.challengeRequest != null) {
+                    refresh()
+                }
+            }
+        }
+    }
+
+    fun verifyBlockedMirror() {
+        val req = _uiState.value.challengeRequest ?: return
+        repository.nitterVerificationCoordinator.requestVerification(
+            mirrorBaseUrl = req.mirrorBaseUrl,
+            targetUrl = req.targetUrl,
+            reason = req.reason,
+            userInitiated = true,
+        )
     }
 
     fun updateBookmarkFilter(query: String) {
@@ -1166,6 +1259,7 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
         if (_isSyncingBookmarks.value || _isLoadingMoreBookmarks.value || !_hasMoreRemoteBookmarks.value) return
         viewModelScope.launch {
             _isLoadingMoreBookmarks.value = true
+            repository.refreshBookmarkPaginationState()
             val result = if (repository.hasMoreRemoteBookmarks()) {
                 repository.syncRemoteBookmarks(loadMore = true)
             } else {
@@ -1178,8 +1272,8 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
             }
             result.onSuccess { page ->
                 _hasMoreRemoteBookmarks.value = page.hasMore
-            }.onFailure {
-                _hasMoreRemoteBookmarks.value = false
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Unable to load older bookmarks")
             }
             _isLoadingMoreBookmarks.value = false
         }
@@ -1331,6 +1425,7 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                             isBlocked = freshUser.isBlocked,
                             isLoading = false,
                             errorMessage = null,
+                            challengeRequest = null,
                         )
                     }
                     if (!tabAlreadyStarted) {
@@ -1338,10 +1433,12 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                     }
                 }
                 .onFailure { err ->
+                    val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
                     _uiState.update { cur ->
                         cur.copy(
                             isLoading = false,
                             errorMessage = if (cur.user == null) err.message ?: "Profile unavailable" else null,
+                            challengeRequest = challengeReq ?: cur.challengeRequest,
                         )
                     }
                 }
@@ -1396,16 +1493,19 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                         isPinnedBoost = pinned,
                         isLoading = false,
                         errorMessage = null,
+                        challengeRequest = null,
                     )
                 }
                 refreshTabForce(resolvedUser, tab)
             } else {
-                val msg = profileResult.exceptionOrNull()?.message ?: "Unable to refresh profile"
+                val err = profileResult.exceptionOrNull()
+                val msg = err?.message ?: "Unable to refresh profile"
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isUserRefreshing = false,
                         errorMessage = msg,
+                        challengeRequest = err?.findNitterChallengeException()?.toVerificationRequest(),
                     )
                 }
                 _events.tryEmit(msg)
@@ -1461,11 +1561,21 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                                 tweets = filtered,
                                 isUserRefreshing = false,
                                 isTabLoading = false,
+                                errorMessage = null,
+                                challengeRequest = null,
                             )
                         }
                     }
                     .onFailure { err ->
-                        _uiState.update { it.copy(isUserRefreshing = false, isTabLoading = false) }
+                        val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
+                        _uiState.update { cur ->
+                            cur.copy(
+                                isUserRefreshing = false,
+                                isTabLoading = false,
+                                errorMessage = if (cur.tweets.isEmpty()) err.message else cur.errorMessage,
+                                challengeRequest = challengeReq,
+                            )
+                        }
                         _events.tryEmit(err.message ?: "Unable to refresh posts")
                     }
             }
@@ -1497,14 +1607,20 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                     cur.copy(
                         articles = if (cached.isNotEmpty()) cached else cur.articles,
                         isTabLoading = cached.isEmpty(),
+                        errorMessage = null,
                     )
                 }
                 repository.loadUserArticles(user, forceRefresh = forceRefresh)
                     .onSuccess { articles ->
-                        _uiState.update { it.copy(articles = articles, isTabLoading = false) }
+                        _uiState.update { it.copy(articles = articles, isTabLoading = false, errorMessage = null) }
                     }
                     .onFailure { err ->
-                        _uiState.update { it.copy(isTabLoading = false) }
+                        _uiState.update { cur ->
+                            cur.copy(
+                                isTabLoading = false,
+                                errorMessage = if (cur.articles.isEmpty()) (err.message ?: "Unable to load Articles") else null,
+                            )
+                        }
                         _events.tryEmit(err.message ?: "Unable to load Articles")
                     }
                 return@launch
@@ -1514,6 +1630,7 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
                 cur.copy(
                     tweets = if (cached.isNotEmpty()) cached else emptyList(),
                     isTabLoading = cached.isEmpty(),
+                    errorMessage = null,
                 )
             }
             val op = when (tab) {
@@ -1526,10 +1643,24 @@ class ProfileViewModel(private val repository: XRepository) : ViewModel() {
             repository.loadUserTweets(user, op, cacheTab = tab, forceRefresh = forceRefresh)
                 .onSuccess { list ->
                     val filtered = if (tab == ProfileTab.MEDIA) list.filter { it.media.isNotEmpty() } else list
-                    _uiState.update { it.copy(tweets = filtered, isTabLoading = false) }
+                    _uiState.update {
+                        it.copy(
+                            tweets = filtered,
+                            isTabLoading = false,
+                            errorMessage = null,
+                            challengeRequest = null,
+                        )
+                    }
                 }
-                .onFailure {
-                    _uiState.update { it.copy(isTabLoading = false) }
+                .onFailure { err ->
+                    val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isTabLoading = false,
+                            errorMessage = if (cur.tweets.isEmpty()) (err.message ?: "Unable to load ${tab.label}") else null,
+                            challengeRequest = challengeReq,
+                        )
+                    }
                 }
         }
     }
@@ -1991,6 +2122,10 @@ class SettingsViewModel(private val repository: XRepository) : ViewModel() {
     val endpointDiagnostics: StateFlow<List<EndpointHashEntity>> = repository.endpointDiagnosticsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val activeMirrorUrl: StateFlow<String> = repository.nitterMirrorCoordinator.activeMirrorBaseUrl
+    val cooldownMirrorCount: StateFlow<Int> = repository.nitterMirrorCoordinator.cooldownMirrorCount
+    val mirrorCookieCount: StateFlow<Int> = repository.nitterCookieStore.totalCookieCount
+
     private val _isRefreshingRegistry = MutableStateFlow(false)
     val isRefreshingRegistry: StateFlow<Boolean> = _isRefreshingRegistry.asStateFlow()
 
@@ -2017,14 +2152,35 @@ class SettingsViewModel(private val repository: XRepository) : ViewModel() {
     fun setCustomProxyBaseUrl(url: String) = viewModelScope.launch {
         val cleaned = url.trim()
         repository.preferencesRepository.setCustomProxyBaseUrl(cleaned)
+        repository.nitterMirrorCoordinator.clearAllHealth(cleaned)
         repository.clearPublicFallbackCaches()
-        val activeHost = com.example.data.remote.NitterHtmlParser.displayHost(cleaned)
+        val activeHost = NitterHtmlParser.displayHost(cleaned)
         val msg = if (cleaned.isBlank()) {
             "Fallback reset to default ($activeHost)"
         } else {
             "Fallback Nitter set to $activeHost"
         }
         _events.tryEmit(msg)
+    }
+    fun setAutoFallbackNitterMirrors(enabled: Boolean) = viewModelScope.launch {
+        repository.preferencesRepository.setAutoFallbackNitterMirrors(enabled)
+        repository.clearPublicFallbackCaches()
+    }
+    fun verifyActiveMirror() {
+        val mirrorUrl = repository.nitterMirrorCoordinator.pickPreferredMirrorForSettings(
+            preferences.value.customProxyBaseUrl
+        )
+        val host = NitterHtmlParser.displayHost(mirrorUrl)
+        repository.nitterVerificationCoordinator.requestVerification(
+            mirrorBaseUrl = mirrorUrl,
+            targetUrl = mirrorUrl,
+            reason = "Complete verification on $host to save clearance cookies",
+            userInitiated = true,
+        )
+    }
+    fun clearNitterCookies() = viewModelScope.launch {
+        repository.clearNitterCookiesAndHealth()
+        _events.tryEmit("Cleared mirror cookies & reset mirror health")
     }
     fun setPublicHandlesCsv(csv: String) = viewModelScope.launch {
         repository.preferencesRepository.setPublicPreviewHandlesCsv(csv)

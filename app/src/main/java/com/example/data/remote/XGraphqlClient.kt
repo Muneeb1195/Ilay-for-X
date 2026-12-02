@@ -273,7 +273,20 @@ class XGraphqlClient(
         operationName: String = "UserTweets",
         cursor: String? = null,
         count: Int = 25,
+        handle: String = "",
     ): Result<TimelinePage> {
+        val cleanHandle = handle.trim().removePrefix("@")
+        val referer = if (cleanHandle.isNotBlank()) {
+            when (operationName) {
+                "UserTweetsAndReplies" -> "https://x.com/$cleanHandle/with_replies"
+                "UserMedia" -> "https://x.com/$cleanHandle/media"
+                "Likes" -> "https://x.com/$cleanHandle/likes"
+                "UserArticlesTweets" -> "https://x.com/$cleanHandle/articles"
+                else -> "https://x.com/$cleanHandle"
+            }
+        } else {
+            null
+        }
         val vars = JSONObject()
             .put("userId", userId)
             .put("count", count)
@@ -286,7 +299,13 @@ class XGraphqlClient(
         }
         if (!cursor.isNullOrBlank()) vars.put("cursor", cursor)
 
-        var gql = executeGraphqlGet(operationName, vars, account, useFastClient = true).map { raw ->
+        var gql = executeGraphqlGet(
+            operationName = operationName,
+            variables = vars,
+            account = account,
+            refererOverride = referer,
+            useFastClient = true,
+        ).map { raw ->
             XGraphqlParser.parseTimeline(raw, "X GraphQL ($operationName)")
         }
         if (gql.isSuccess && gql.getOrNull()?.tweets.orEmpty().isNotEmpty()) {
@@ -297,12 +316,23 @@ class XGraphqlClient(
             return gql
         }
 
-        // If page 1 returned empty or failed for Posts/Replies, try refreshing GraphQL hashes once
-        // before falling back to authenticated REST v1.1 user_timeline.
-        if (cursor == null && (operationName == "UserTweets" || operationName == "UserTweetsAndReplies")) {
-            val refreshed = registry.refreshFromRemote(force = false).getOrDefault(0)
+        // If page 1 returned empty or failed, force one bundle hash refresh if this op is still on a
+        // potentially stale hash, then retry GraphQL before trying SearchTimeline & REST fallbacks.
+        if (cursor == null && (operationName == "UserTweets" || operationName == "UserTweetsAndReplies" || operationName == "UserArticlesTweets")) {
+            val resolvedBefore = runCatching { registry.resolve(operationName) }.getOrNull()
+            val shouldForceRefresh = resolvedBefore?.source?.startsWith("Built-in") == true ||
+                gqlErr is XApiException.NotFoundOrInvalidTxId ||
+                gqlErr is XApiException.MissingFeatureFlags ||
+                gqlErr is XApiException.GraphqlError
+            val refreshed = registry.refreshFromRemote(force = shouldForceRefresh).getOrDefault(0)
             if (refreshed > 0) {
-                val retryGql = executeGraphqlGet(operationName, vars, account, useFastClient = true).map { raw ->
+                val retryGql = executeGraphqlGet(
+                    operationName = operationName,
+                    variables = vars,
+                    account = account,
+                    refererOverride = referer,
+                    useFastClient = true,
+                ).map { raw ->
                     XGraphqlParser.parseTimeline(raw, "X GraphQL ($operationName)")
                 }
                 if (retryGql.isSuccess && retryGql.getOrNull()?.tweets.orEmpty().isNotEmpty()) {
@@ -312,6 +342,20 @@ class XGraphqlClient(
                 val retryErr = retryGql.exceptionOrNull()
                 if (retryErr is XApiException.RateLimited || retryErr is XApiException.AuthOrChallengeError) {
                     return retryGql
+                }
+            }
+
+            // Dedicated SearchTimeline fallback for Replies when UserTweetsAndReplies endpoint fails/rotates
+            if (operationName == "UserTweetsAndReplies" && cleanHandle.isNotBlank()) {
+                val searchReplies = searchTimeline(
+                    account = account,
+                    query = "from:$cleanHandle filter:replies",
+                    tab = SearchTab.LATEST,
+                    cursor = null,
+                    count = count,
+                )
+                if (searchReplies.isSuccess && searchReplies.getOrNull()?.tweets.orEmpty().isNotEmpty()) {
+                    return searchReplies
                 }
             }
 

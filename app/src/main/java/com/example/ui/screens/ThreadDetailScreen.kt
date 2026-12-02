@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,11 +22,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AppPreferences
 import com.example.domain.model.MediaAttachment
 import com.example.domain.model.Tweet
 import com.example.ui.components.IlayContainedLoadingIndicator
+import com.example.ui.components.NitterChallengeInlineCard
 import com.example.ui.components.ThreadedTweetActions
 import com.example.ui.components.ThreadedTweetView
 import com.example.ui.viewmodel.ThreadTab
@@ -46,6 +50,8 @@ fun ThreadDetailScreen(
     onReplyFull: (Tweet) -> Unit,
     onBookmark: (Tweet) -> Unit,
     onOpenMedia: (List<MediaAttachment>, Int) -> Unit,
+    onVerifyMirror: () -> Unit = {},
+    onRetry: () -> Unit = {},
 ) {
     val threadActions = remember(
         onSelectTab,
@@ -91,14 +97,36 @@ fun ThreadDetailScreen(
                 .navigationBarsPadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val challenge = uiState.challengeRequest
             when {
                 uiState.isLoading && uiState.conversation == null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         IlayContainedLoadingIndicator()
                     }
                 }
+                uiState.conversation == null && challenge != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 600.dp)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        NitterChallengeInlineCard(
+                            mirrorHost = challenge.host,
+                            reason = uiState.errorMessage,
+                            onVerifyMirror = onVerifyMirror,
+                            onRetry = onRetry,
+                        )
+                    }
+                }
                 uiState.conversation == null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
                             text = uiState.errorMessage ?: "Unable to load this conversation.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -107,18 +135,32 @@ fun ThreadDetailScreen(
                     }
                 }
                 else -> {
-                    ThreadedTweetView(
-                        conversation = uiState.conversation,
-                        selectedTab = uiState.selectedTab,
-                        quotes = uiState.quotes,
-                        quotesCursor = uiState.quotesCursor,
-                        isLoadingReplies = uiState.isLoadingReplies,
-                        isLoadingQuotes = uiState.isLoadingQuotes,
-                        isLoadingMoreQuotes = uiState.isLoadingMoreQuotes,
-                        quotesError = uiState.quotesError,
-                        preferences = preferences,
-                        actions = threadActions,
-                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (challenge != null) {
+                            NitterChallengeInlineCard(
+                                mirrorHost = challenge.host,
+                                reason = uiState.errorMessage,
+                                onVerifyMirror = onVerifyMirror,
+                                onRetry = onRetry,
+                                modifier = Modifier
+                                    .widthIn(max = 640.dp)
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        ThreadedTweetView(
+                            conversation = uiState.conversation,
+                            selectedTab = uiState.selectedTab,
+                            quotes = uiState.quotes,
+                            quotesCursor = uiState.quotesCursor,
+                            isLoadingReplies = uiState.isLoadingReplies,
+                            isLoadingQuotes = uiState.isLoadingQuotes,
+                            isLoadingMoreQuotes = uiState.isLoadingMoreQuotes,
+                            quotesError = uiState.quotesError,
+                            preferences = preferences,
+                            actions = threadActions,
+                        )
+                    }
                 }
             }
         }

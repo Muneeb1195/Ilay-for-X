@@ -72,7 +72,7 @@ interface TweetCacheDao {
 
 @Dao
 interface BookmarkDao {
-    @Query("SELECT * FROM bookmarks ORDER BY savedAtEpochMs DESC")
+    @Query("SELECT * FROM bookmarks ORDER BY savedAtEpochMs DESC, tweetId DESC")
     fun observeAll(): Flow<List<BookmarkEntity>>
 
     @Query(
@@ -82,7 +82,7 @@ interface BookmarkDao {
            OR authorHandle LIKE '%' || :query || '%'
            OR authorName LIKE '%' || :query || '%'
            OR folderTag LIKE '%' || :query || '%'
-        ORDER BY savedAtEpochMs DESC
+        ORDER BY savedAtEpochMs DESC, tweetId DESC
         """
     )
     fun searchBookmarks(query: String): Flow<List<BookmarkEntity>>
@@ -90,10 +90,10 @@ interface BookmarkDao {
     @Query("SELECT tweetId FROM bookmarks")
     suspend fun getBookmarkedIdsOnce(): List<String>
 
-    @Query("SELECT * FROM bookmarks ORDER BY savedAtEpochMs DESC")
+    @Query("SELECT * FROM bookmarks ORDER BY savedAtEpochMs DESC, tweetId DESC")
     suspend fun getAllOnce(): List<BookmarkEntity>
 
-    @Query("SELECT textSearchable FROM bookmarks ORDER BY savedAtEpochMs DESC LIMIT 60")
+    @Query("SELECT textSearchable FROM bookmarks ORDER BY savedAtEpochMs DESC, tweetId DESC LIMIT 60")
     suspend fun getRecentSearchableTexts(): List<String>
 
     @Query("SELECT * FROM bookmarks WHERE tweetId = :tweetId LIMIT 1")
@@ -101,6 +101,12 @@ interface BookmarkDao {
 
     @Query("SELECT MIN(savedAtEpochMs) FROM bookmarks")
     suspend fun getOldestSavedAtEpochMs(): Long?
+
+    @Query("SELECT MAX(savedAtEpochMs) FROM bookmarks")
+    suspend fun getNewestSavedAtEpochMs(): Long?
+
+    @Query("SELECT COUNT(*) FROM bookmarks WHERE isSyncedWithX = 1")
+    suspend fun getSyncedCount(): Int
 
     @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE tweetId = :tweetId)")
     suspend fun isBookmarked(tweetId: String): Boolean

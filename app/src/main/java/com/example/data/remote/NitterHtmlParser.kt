@@ -82,14 +82,8 @@ object NitterHtmlParser {
             .ifBlank { DEFAULT_NITTER_HOST }
     }
 
-    fun isChallengeOrErrorHtml(html: String): Boolean {
-        if (html.isBlank()) return true
-        val lower = html.take(4000).lowercase(Locale.US)
-        return lower.contains("just a moment...") ||
-            lower.contains("cf-browser-verification") ||
-            lower.contains("anubis") && lower.contains("proof of work") ||
-            html.contains("""class="error-panel"""")
-    }
+    fun isChallengeOrErrorHtml(html: String): Boolean =
+        NitterChallengeClassifier.classify(html) != NitterChallengeDetection.None
 
     /**
      * Converts Nitter `/pic/...` and `/video/...` proxy paths into canonical direct X CDN URLs

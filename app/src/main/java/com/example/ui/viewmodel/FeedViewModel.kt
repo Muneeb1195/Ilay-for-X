@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AccountEntity
 import com.example.data.local.AppPreferences
+import com.example.data.remote.NitterVerificationRequest
 import com.example.data.remote.XApiException
+import com.example.data.remote.findNitterChallengeException
+import com.example.data.remote.toVerificationRequest
 import com.example.data.repository.TimelineRefreshSource
 import com.example.data.repository.XRepository
 import com.example.domain.model.FeedType
@@ -43,6 +46,8 @@ data class FeedUiState(
     val statusBannerMessage: String? = null,
     val rateLimitResetAtEpochMs: Long? = null,
     val isAuthErrorBanner: Boolean = false,
+    val challengeRequest: NitterVerificationRequest? = null,
+    val scrollToTopNonce: Long = 0L,
 )
 
 data class FeedFeedbackSnackbar(
@@ -224,6 +229,14 @@ class FeedViewModel(
                 previousModSignature = activeCount
             }
         }
+        // Auto-retry active feed after user passes interactive WebView verification for a blocked mirror
+        viewModelScope.launch {
+            repository.nitterVerificationCoordinator.verifiedHostEvents.collect {
+                if (_uiState.value.challengeRequest != null) {
+                    refresh()
+                }
+            }
+        }
     }
 
     fun dismissOnboardingHints() {
@@ -232,12 +245,23 @@ class FeedViewModel(
         }
     }
 
+    fun verifyBlockedMirror() {
+        val req = _uiState.value.challengeRequest ?: return
+        repository.nitterVerificationCoordinator.requestVerification(
+            mirrorBaseUrl = req.mirrorBaseUrl,
+            targetUrl = req.targetUrl,
+            reason = req.reason,
+            userInitiated = true,
+        )
+    }
+
     fun dismissStatusBanner() {
         _uiState.update {
             it.copy(
                 statusBannerMessage = null,
                 rateLimitResetAtEpochMs = null,
                 isAuthErrorBanner = false,
+                challengeRequest = null,
             )
         }
     }
@@ -250,6 +274,7 @@ class FeedViewModel(
                 selectedFeed = feedType,
                 pendingNewPostsCount = 0,
                 errorMessage = null,
+                scrollToTopNonce = it.scrollToTopNonce + 1L,
             )
         }
         loadFeed(feedType, forceRefresh = true)
@@ -273,6 +298,7 @@ class FeedViewModel(
                     sourceInfo = page.sourceInfo,
                     pendingNewPostsCount = 0,
                     lastRefreshedAtEpochMs = System.currentTimeMillis(),
+                    scrollToTopNonce = it.scrollToTopNonce + 1L,
                 )
             }
         } else {
@@ -373,6 +399,12 @@ class FeedViewModel(
                         statusBannerMessage = null,
                         rateLimitResetAtEpochMs = null,
                         isAuthErrorBanner = false,
+                        challengeRequest = null,
+                        scrollToTopNonce = if (userInitiatedRefresh && page.tweets.isNotEmpty()) {
+                            it.scrollToTopNonce + 1L
+                        } else {
+                            it.scrollToTopNonce
+                        },
                     )
                 }
                 if (userInitiatedRefresh && previousIds.isNotEmpty()) {
@@ -387,6 +419,7 @@ class FeedViewModel(
             }.onFailure { err ->
                 val resetAt = (err as? XApiException.RateLimited)?.resetAtEpochMs
                 val isAuthErr = err is XApiException.AuthOrChallengeError
+                val challengeReq = err.findNitterChallengeException()?.toVerificationRequest()
                 val bannerText = when (err) {
                     is XApiException.RateLimited -> err.message
                     is XApiException.AuthOrChallengeError -> err.message
@@ -401,6 +434,7 @@ class FeedViewModel(
                         statusBannerMessage = if (cur.tweets.isNotEmpty()) bannerText else null,
                         rateLimitResetAtEpochMs = if (cur.tweets.isNotEmpty()) resetAt else null,
                         isAuthErrorBanner = if (cur.tweets.isNotEmpty()) isAuthErr else false,
+                        challengeRequest = challengeReq,
                     )
                 }
             }
@@ -457,7 +491,10 @@ class FeedViewModel(
 
     fun prependCreatedTweet(tweet: Tweet) {
         _uiState.update { cur ->
-            cur.copy(tweets = listOf(tweet) + cur.tweets.filterNot { it.id == tweet.id })
+            cur.copy(
+                tweets = listOf(tweet) + cur.tweets.filterNot { it.id == tweet.id },
+                scrollToTopNonce = cur.scrollToTopNonce + 1L,
+            )
         }
     }
 

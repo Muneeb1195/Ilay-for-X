@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material.icons.outlined.Terminal
@@ -134,6 +135,12 @@ fun SettingsCategoryScreen(
     onRefreshRegistry: () -> Unit,
     onOpenAccountSwitcher: () -> Unit,
     onOpenInterestInspector: () -> Unit,
+    activeMirrorUrl: String = com.example.data.remote.NitterHtmlParser.DEFAULT_NITTER_BASE_URL,
+    cooldownMirrorCount: Int = 0,
+    mirrorCookieCount: Int = 0,
+    onSetAutoFallbackMirrors: (Boolean) -> Unit = {},
+    onVerifyActiveMirror: () -> Unit = {},
+    onClearMirrorCookies: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -261,9 +268,15 @@ fun SettingsCategoryScreen(
                                 preferences = preferences,
                                 endpointDiagnostics = endpointDiagnostics,
                                 isRefreshingRegistry = isRefreshingRegistry,
+                                activeMirrorUrl = activeMirrorUrl,
+                                cooldownMirrorCount = cooldownMirrorCount,
+                                mirrorCookieCount = mirrorCookieCount,
                                 onSaveProxyUrl = onSaveProxyUrl,
                                 onSavePublicHandles = onSavePublicHandles,
                                 onRefreshRegistry = onRefreshRegistry,
+                                onSetAutoFallbackMirrors = onSetAutoFallbackMirrors,
+                                onVerifyActiveMirror = onVerifyActiveMirror,
+                                onClearMirrorCookies = onClearMirrorCookies,
                             )
                         }
                     }
@@ -887,14 +900,21 @@ private fun EndpointAndProxyCard(
     preferences: AppPreferences,
     endpointDiagnostics: List<EndpointHashEntity>,
     isRefreshingRegistry: Boolean,
+    activeMirrorUrl: String,
+    cooldownMirrorCount: Int,
+    mirrorCookieCount: Int,
     onSaveProxyUrl: (String) -> Unit,
     onSavePublicHandles: (String) -> Unit,
     onRefreshRegistry: () -> Unit,
+    onSetAutoFallbackMirrors: (Boolean) -> Unit,
+    onVerifyActiveMirror: () -> Unit,
+    onClearMirrorCookies: () -> Unit,
 ) {
     var proxyUrlDraft by remember(preferences.customProxyBaseUrl) { mutableStateOf(preferences.customProxyBaseUrl) }
     var publicHandlesDraft by remember(preferences.publicPreviewHandlesCsv) { mutableStateOf(preferences.publicPreviewHandlesCsv) }
 
     val activeNitterBase = com.example.data.remote.NitterHtmlParser.normalizeBaseUrl(preferences.customProxyBaseUrl)
+    val activeResolvedHost = com.example.data.remote.NitterHtmlParser.displayHost(activeMirrorUrl)
 
     SettingsSectionCard(title = "Endpoint Registry & Nitter Fallback", icon = Icons.Outlined.Terminal) {
         FilledTonalButton(
@@ -937,7 +957,8 @@ private fun EndpointAndProxyCard(
             label = { Text("Fallback Nitter Instance URL") },
             placeholder = { Text(com.example.data.remote.NitterHtmlParser.DEFAULT_NITTER_BASE_URL) },
             supportingText = {
-                Text("Active: $activeNitterBase · FxTwitter JSON safety net enabled")
+                val cooldownPart = if (cooldownMirrorCount > 0) " · $cooldownMirrorCount cooling down" else ""
+                Text("Primary: ${com.example.data.remote.NitterHtmlParser.displayHost(activeNitterBase)} · Active: $activeResolvedHost · $mirrorCookieCount cookies$cooldownPart")
             },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -970,6 +991,41 @@ private fun EndpointAndProxyCard(
                 ) {
                     Text("Reset to Default")
                 }
+            }
+        }
+
+        ToggleSettingRow(
+            title = stringResource(R.string.nitter_auto_fallback_title),
+            subtitle = stringResource(R.string.nitter_auto_fallback_subtitle),
+            checked = preferences.autoFallbackNitterMirrors,
+            onCheckedChange = onSetAutoFallbackMirrors,
+            testTag = "nitter_auto_fallback_switch",
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalButton(
+                onClick = onVerifyActiveMirror,
+                shape = CircleShape,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_verify_mirror_button"),
+            ) {
+                Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.nitter_verify_mirror_cta))
+            }
+            OutlinedButton(
+                onClick = onClearMirrorCookies,
+                enabled = mirrorCookieCount > 0 || cooldownMirrorCount > 0,
+                shape = CircleShape,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_clear_mirror_cookies_button"),
+            ) {
+                Text(stringResource(R.string.nitter_clear_cookies_cta))
             }
         }
 
