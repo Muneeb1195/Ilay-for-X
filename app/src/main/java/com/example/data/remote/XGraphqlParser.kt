@@ -972,9 +972,12 @@ object XGraphqlParser {
         val quotedPermalinkUrl = legacy.optJSONObject("quoted_status_permalink")?.optString("url").orEmpty()
         val entitiesObj = legacy.optJSONObject("entities")
 
-        val mediaList = parseMediaList(
-            legacy.optJSONObject("extended_entities") ?: entitiesObj
-        )
+        val mediaEntitiesObj = legacy.optJSONObject("extended_entities") ?: entitiesObj
+        val mediaList = parseMediaList(mediaEntitiesObj)
+        val hasSensitiveMedia = hasSensitiveMediaInEntities(mediaEntitiesObj) ||
+            (mediaEntitiesObj !== entitiesObj && hasSensitiveMediaInEntities(entitiesObj))
+        val hasVisibilitySensitivity = hasSensitiveVisibilityMetadata(rawResult) ||
+            hasSensitiveVisibilityMetadata(unwrapped)
         val createdAtMs = parseTwitterDate(legacy.optString("created_at"))
         val poll = XPollParser.parseCardJson(
             cardObj = unwrapped.optJSONObject("card"),
@@ -1045,7 +1048,10 @@ object XGraphqlParser {
                 isReposted = legacy.optBoolean("retweeted"),
                 isBookmarked = legacy.optBoolean("bookmarked"),
             ),
-            isSensitive = legacy.optBoolean("possibly_sensitive"),
+            isSensitive = legacy.optBoolean("possibly_sensitive") ||
+                unwrapped.optBoolean("possibly_sensitive") ||
+                hasSensitiveMedia ||
+                hasVisibilitySensitivity,
             isPromoted = isPromoted,
             lang = legacy.optString("lang"),
             sourceLabel = stripHtml(unwrapped.optString("source")),
@@ -1190,6 +1196,12 @@ object XGraphqlParser {
             rawUser.optLong("statuses_count", -1L).takeIf { it >= 0L },
         ).maxOrNull() ?: 0L
 
+        val interstitialType = rawUser.optString("profile_interstitial_type")
+            .ifBlank { legacy?.optString("profile_interstitial_type").orEmpty() }
+        val isUserSensitive = legacy?.optBoolean("possibly_sensitive") == true ||
+            rawUser.optBoolean("possibly_sensitive") ||
+            isSensitiveProfileInterstitial(interstitialType)
+
         return XUser(
             id = id,
             handle = handle,
@@ -1213,6 +1225,7 @@ object XGraphqlParser {
                 legacy?.optBoolean("muting") == true,
             isBlocked = relationshipObj?.optBoolean("blocking") == true ||
                 legacy?.optBoolean("blocking") == true,
+            isSensitive = isUserSensitive,
         )
     }
 
@@ -1263,6 +1276,8 @@ object XGraphqlParser {
             joinedLabel = formatJoinedMonth(createdAt),
             joinedAtEpochMs = parseTwitterDateOrZero(createdAt),
             isFollowing = json.optBoolean("following"),
+            isSensitive = json.optBoolean("possibly_sensitive") ||
+                isSensitiveProfileInterstitial(json.optString("profile_interstitial_type")),
         )
     }
 
@@ -1285,7 +1300,10 @@ object XGraphqlParser {
             strippedPreviewShortUrl = strippedShort,
             strippedPreviewExpandedUrl = linkPreview?.url.orEmpty(),
         )
-        val media = parseMediaList(json.optJSONObject("extended_entities") ?: entitiesObj)
+        val mediaEntitiesObj = json.optJSONObject("extended_entities") ?: entitiesObj
+        val media = parseMediaList(mediaEntitiesObj)
+        val hasSensitiveMedia = hasSensitiveMediaInEntities(mediaEntitiesObj) ||
+            (mediaEntitiesObj !== entitiesObj && hasSensitiveMediaInEntities(entitiesObj))
         val quotedStatusId = json.optString("quoted_status_id_str").takeIf { it.isNotBlank() }
         return Tweet(
             id = id,
@@ -1307,6 +1325,7 @@ object XGraphqlParser {
                 isLiked = json.optBoolean("favorited"),
                 isReposted = json.optBoolean("retweeted"),
             ),
+            isSensitive = json.optBoolean("possibly_sensitive") || hasSensitiveMedia,
             lang = json.optString("lang"),
         )
     }
@@ -1427,6 +1446,64 @@ object XGraphqlParser {
             )
         }
         return list
+    }
+
+    private fun hasSensitiveMediaInEntities(entities: JSONObject?): Boolean {
+        val arr = entities?.optJSONArray("media") ?: return false
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            if (m.optBoolean("possibly_sensitive")) return true
+            if (hasAnyTrueFlag(m.optJSONObject("sensitive_media_warning"))) return true
+            if (hasAnyTrueFlag(m.optJSONObject("ext_sensitive_media_warning"))) return true
+            val availabilityReason = m.optJSONObject("ext_media_availability")
+                ?.optString("reason")
+                .orEmpty()
+                .lowercase(Locale.US)
+            if (availabilityReason.contains("sensitive") ||
+                availabilityReason.contains("adult") ||
+                availabilityReason.contains("nsfw") ||
+                availabilityReason.contains("violence")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasAnyTrueFlag(obj: JSONObject?): Boolean {
+        if (obj == null) return false
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (obj.optBoolean(k)) return true
+        }
+        return false
+    }
+
+    private fun hasSensitiveVisibilityMetadata(node: JSONObject?): Boolean {
+        if (node == null) return false
+        if (node.optJSONObject("mediaVisibilityResults")?.optJSONObject("blurredImageInterstitial") != null ||
+            node.optJSONObject("mediaVisibilityResults")?.optJSONObject("blurred_image_interstitial") != null
+        ) {
+            return true
+        }
+        val interstitialText = (
+            node.optJSONObject("tweetInterstitial")?.optJSONObject("text")?.optString("text").orEmpty() + " " +
+                node.optJSONObject("tweet_interstitial")?.optJSONObject("text")?.optString("text").orEmpty()
+            ).lowercase(Locale.US)
+        return interstitialText.contains("sensitive") ||
+            interstitialText.contains("adult") ||
+            interstitialText.contains("nudity") ||
+            interstitialText.contains("graphic")
+    }
+
+    private fun isSensitiveProfileInterstitial(rawType: String): Boolean {
+        if (rawType.isBlank()) return false
+        val lower = rawType.lowercase(Locale.US)
+        return lower.contains("sensitive") ||
+            lower.contains("adult") ||
+            lower.contains("nsfw") ||
+            lower.contains("offensive_profile_content")
     }
 
 

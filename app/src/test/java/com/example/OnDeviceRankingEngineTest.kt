@@ -12,11 +12,16 @@ import androidx.room.Room
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import com.example.data.local.AppPreferences
 import com.example.data.local.AuthorAffinityEntity
+import com.example.data.local.CachedTweetEntity
 import com.example.data.local.IlayDatabase
 import com.example.data.local.SeenTweetEntity
 import com.example.data.local.TopicInterestEntity
 import com.example.data.local.TopicKind
 import com.example.data.local.TopicManualState
+import com.example.data.remote.NitterHtmlParser
+import com.example.data.remote.XGraphqlParser
+import com.example.domain.model.FeedType
+import com.example.domain.model.QuotedTweet
 import com.example.domain.model.Tweet
 import com.example.domain.model.TweetMetrics
 import com.example.domain.model.XUser
@@ -25,6 +30,7 @@ import com.example.domain.ranking.RankingSignalStore
 import com.example.domain.ranking.TweetImpressionEvent
 import com.example.ui.screens.InterestInspectorScreen
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -350,5 +356,242 @@ class OnDeviceRankingEngineTest {
         composeTestRule.onNodeWithTag("inspector_tab_2").performClick()
         composeTestRule.onNodeWithTag("inspector_toggle_nsfw_firewall").performClick()
         assertEquals(false, toggledFirewall)
+    }
+
+    @Test
+    fun graphqlAndNitterParsers_extractDeepMediaAndProfileSensitivityMarkers() {
+        val graphqlJson = JSONObject(
+            """
+            {
+              "__typename": "TweetWithVisibilityResults",
+              "mediaVisibilityResults": {
+                "blurredImageInterstitial": { "opacity": 1.0 }
+              },
+              "tweet": {
+                "rest_id": "999001",
+                "core": {
+                  "user_results": {
+                    "result": {
+                      "rest_id": "u1",
+                      "core": { "screen_name": "hidden_spicy", "name": "Promo Creator" },
+                      "legacy": {
+                        "possibly_sensitive": false,
+                        "profile_interstitial_type": "sensitive_media"
+                      }
+                    }
+                  }
+                },
+                "legacy": {
+                  "id_str": "999001",
+                  "full_text": "Check this out",
+                  "possibly_sensitive": false,
+                  "extended_entities": {
+                    "media": [
+                      {
+                        "id_str": "m1",
+                        "type": "photo",
+                        "media_url_https": "https://pbs.twimg.com/media/sample.jpg",
+                        "sensitive_media_warning": { "adult_content": true }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val parsedGql = XGraphqlParser.parseTweetResult(graphqlJson)
+        assertNotNull(parsedGql)
+        assertTrue(parsedGql!!.isSensitive)
+        assertTrue(parsedGql.author.isSensitive)
+
+        val nitterTimelineHtml = """
+            <div class="timeline-item">
+              <div class="tweet-body">
+                <div class="tweet-header">
+                  <a class="fullname" href="/adult_promo">Promo</a>
+                  <a class="username" href="/adult_promo">@adult_promo</a>
+                  <span class="tweet-date"><a href="/adult_promo/status/888111" title="Jan 1, 2026 · 12:00 PM UTC">Jan 1</a></span>
+                </div>
+                <div class="tweet-content media-body">New post</div>
+                <div class="attachments"><div class="sensitive-warning">Potentially sensitive media</div></div>
+              </div>
+            </div>
+        """.trimIndent()
+        val nitterPage = NitterHtmlParser.parseTimelinePage(nitterTimelineHtml)
+        assertEquals(1, nitterPage.tweets.size)
+        assertTrue(nitterPage.tweets.first().isSensitive)
+
+        val nitterProfileHtml = """
+            <div class="profile-card">
+              <a class="profile-card-fullname" href="/adult_promo">Promo</a>
+              <a class="profile-card-username" href="/adult_promo">@adult_promo</a>
+              <div class="sensitive-profile">This profile may include potentially sensitive content</div>
+            </div>
+        """.trimIndent()
+        val parsedProfile = NitterHtmlParser.parseProfile(nitterProfileHtml, fallbackHandle = "adult_promo")
+        assertNotNull(parsedProfile)
+        assertTrue(parsedProfile!!.isSensitive)
+    }
+
+    @Test
+    fun autoSuppression_flagsOwnSensitiveAndPromoAuthors_withoutPenalizingSafeQuoter() {
+        val safeQuoter = Tweet(
+            id = "t_safe_quoter",
+            author = XUser(id = "u_news", handle = "tech_reporter", displayName = "Tech Reporter"),
+            text = "Important thread discussing moderation policies.",
+            createdAtEpochMs = 1_750_000_000_000L,
+            quotedTweet = QuotedTweet(
+                id = "t_quoted_nsfw",
+                author = XUser(
+                    id = "u_nsfw_q",
+                    handle = "spicy_quote",
+                    displayName = "Spicy",
+                    isSensitive = true,
+                ),
+                text = "Sensitive quoted media",
+                createdAtEpochMs = 1_749_999_000_000L,
+            ),
+            isSensitive = false,
+        )
+        assertFalse(LocalForYouRanker.shouldAutoSuppressAuthor(safeQuoter))
+        assertTrue(LocalForYouRanker.isRiskyOrNsfwTweet(safeQuoter))
+
+        val promoAuthorTweet = sampleTweet(
+            id = "t_promo_1",
+            handle = "creator_vip",
+            displayName = "Alice",
+            text = "New photoset dropped!",
+            websiteUrl = "https://fansly.com/alice",
+        )
+        assertTrue(LocalForYouRanker.shouldAutoSuppressAuthor(promoAuthorTweet))
+    }
+
+    @Test
+    fun markCreatorAsNsfw_suppressesTimelinesPurgesHomeCachesPreservesProfileCacheAndSupportsUndoAndRestore() = runBlocking {
+        val flaggedTweet1 = sampleTweet(
+            id = "t_mark_1",
+            handle = "sneaky_promo",
+            displayName = "Sneaky Promo",
+            text = "Good evening everyone",
+        )
+        val flaggedTweet2 = sampleTweet(
+            id = "t_mark_2",
+            handle = "sneaky_promo",
+            displayName = "Sneaky Promo",
+            text = "Second innocent post",
+        )
+        val safeTweet = sampleTweet(
+            id = "t_safe_keep",
+            handle = "androiddev",
+            displayName = "Android Developers",
+            text = "Compose update",
+        )
+
+        db.tweetCacheDao().upsertTweets(
+            listOf(
+                CachedTweetEntity(
+                    compositeKey = "${FeedType.FOR_YOU.name}_t_mark_1",
+                    tweetId = "t_mark_1",
+                    feedBucket = FeedType.FOR_YOU.name,
+                    authorHandle = "sneaky_promo",
+                    tweetJson = "{}",
+                    createdAtEpochMs = 1L,
+                ),
+                CachedTweetEntity(
+                    compositeKey = "${FeedType.FOLLOWING.name}_t_mark_2",
+                    tweetId = "t_mark_2",
+                    feedBucket = FeedType.FOLLOWING.name,
+                    authorHandle = "sneaky_promo",
+                    tweetJson = "{}",
+                    createdAtEpochMs = 2L,
+                ),
+                CachedTweetEntity(
+                    compositeKey = "PROFILE_sneaky_promo_TWEETS_t_mark_1",
+                    tweetId = "t_mark_1",
+                    feedBucket = "PROFILE_sneaky_promo_TWEETS",
+                    authorHandle = "sneaky_promo",
+                    tweetJson = "{}",
+                    createdAtEpochMs = 1L,
+                ),
+            )
+        )
+
+        val token = signalStore.markCreatorAsNsfw(
+            tweet = flaggedTweet1,
+            removedTweets = listOf(flaggedTweet1, flaggedTweet2),
+        )
+        db.tweetCacheDao().deleteByBucketsAndAuthor(
+            buckets = listOf(FeedType.FOR_YOU.name, FeedType.FOLLOWING.name),
+            handleLower = "sneaky_promo",
+        )
+
+        val suppressed = signalStore.getSuppressedRiskyHandles()
+        assertTrue("sneaky_promo" in suppressed)
+        assertTrue(db.tweetCacheDao().getFeedOnce(FeedType.FOR_YOU.name).isEmpty())
+        assertTrue(db.tweetCacheDao().getFeedOnce(FeedType.FOLLOWING.name).isEmpty())
+        assertEquals(1, db.tweetCacheDao().getFeedOnce("PROFILE_sneaky_promo_TWEETS").size)
+
+        val filteredFollowing = ranker.filterMuted(
+            tweets = listOf(flaggedTweet1, flaggedTweet2, safeTweet),
+            mutedRules = emptyList(),
+            excludeRiskyAndNsfw = true,
+            suppressedRiskyHandles = suppressed,
+        )
+        assertEquals(listOf("t_safe_keep"), filteredFollowing.map { it.id })
+
+        // Undo restores creator and dismiss state cleanly
+        signalStore.undoFeedback(token)
+        assertFalse("sneaky_promo" in signalStore.getSuppressedRiskyHandles())
+        assertEquals(null, db.seenTweetDao().getById("t_mark_1"))
+
+        // Re-mark then restore via Interest Inspector action
+        signalStore.markCreatorAsNsfw(flaggedTweet1)
+        assertTrue("sneaky_promo" in signalStore.getSuppressedRiskyHandles())
+        signalStore.unflagRiskyCreator("sneaky_promo")
+        assertFalse("sneaky_promo" in signalStore.getSuppressedRiskyHandles())
+    }
+
+    @Test
+    fun interestInspectorScreen_showsSuppressedCreatorsAndInvokesRestore() {
+        var restoredHandle: String? = null
+        composeTestRule.setContent {
+            MaterialTheme {
+                InterestInspectorScreen(
+                    preferences = AppPreferences(excludeRiskyAndNsfw = true),
+                    topics = emptyList(),
+                    creators = emptyList(),
+                    seenCount = 4,
+                    dismissedCount = 1,
+                    riskySuppressedCount = 1,
+                    onBack = {},
+                    onAddTopic = {},
+                    onToggleBoostTopic = {},
+                    onToggleDemoteTopic = {},
+                    onRemoveTopic = {},
+                    onTogglePinCreator = {},
+                    onToggleShowLessCreator = {},
+                    onResetCreator = {},
+                    onSetDemoteSeenPosts = {},
+                    onSetBlendMultiSource = {},
+                    onSetExcludeRiskyAndNsfw = {},
+                    onClearSeenHistory = {},
+                    onResetAllSignals = {},
+                    suppressedCreators = listOf(
+                        AuthorAffinityEntity(
+                            handleLower = "hidden_nsfw",
+                            displayName = "Hidden NSFW",
+                            isRiskyOrNsfw = true,
+                        )
+                    ),
+                    onUnflagSuppressedCreator = { restoredHandle = it },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("inspector_tab_1").performClick()
+        composeTestRule.onNodeWithTag("suppressed_creators_header").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unflag_nsfw_creator_hidden_nsfw").performClick()
+        assertEquals("hidden_nsfw", restoredHandle)
     }
 }

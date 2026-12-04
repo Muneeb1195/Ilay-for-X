@@ -181,6 +181,8 @@ class XRepository(
     val seenCountFlow: Flow<Int> = rankingSignals.seenCountFlow
     val dismissedCountFlow: Flow<Int> = rankingSignals.dismissedCountFlow
     val riskySuppressedCountFlow: Flow<Int> = rankingSignals.riskySuppressedCountFlow
+    val riskySuppressedCreatorsFlow: Flow<List<AuthorAffinityEntity>> = rankingSignals.riskySuppressedCreatorsFlow
+    val riskySuppressedHandlesFlow: Flow<List<String>> = rankingSignals.riskySuppressedHandlesFlow
     val draftsFlow: Flow<List<DraftTweetEntity>> = db.draftDao().observeDrafts()
     val recentSearchesFlow: Flow<List<RecentSearchEntity>> = searchRepository.recentSearchesFlow
     val endpointDiagnosticsFlow: Flow<List<EndpointHashEntity>> = endpointRegistry.observeDiagnostics()
@@ -458,10 +460,40 @@ class XRepository(
             } else t
         }
 
+        val updatedAffinities = if (prefs.excludeRiskyAndNsfw) {
+            val newlyDetectedRisky = ArrayList<Pair<String, String>>()
+            flagged.forEach { t ->
+                val authorLower = t.author.handle.trim().removePrefix("@").lowercase()
+                if (authorLower.isNotBlank() &&
+                    authorLower !in suppressedRiskyHandles &&
+                    LocalForYouRanker.shouldAutoSuppressAuthor(t)
+                ) {
+                    newlyDetectedRisky.add(authorLower to t.author.displayName)
+                    suppressedRiskyHandles.add(authorLower)
+                }
+            }
+            if (newlyDetectedRisky.isNotEmpty()) {
+                rankingSignals.flagDetectedRiskyCreators(newlyDetectedRisky)
+                val newSet = newlyDetectedRisky.mapTo(HashSet()) { it.first }
+                affinities.filterNot { it.handleLower.trim().removePrefix("@").lowercase() in newSet } +
+                    newlyDetectedRisky.map { (h, name) ->
+                        AuthorAffinityEntity(
+                            handleLower = h,
+                            displayName = name,
+                            isRiskyOrNsfw = true,
+                        )
+                    }
+            } else {
+                affinities
+            }
+        } else {
+            affinities
+        }
+
         when (feedType) {
             FeedType.FOR_YOU -> ranker.rankForYou(
                 tweets = flagged,
-                affinities = affinities,
+                affinities = updatedAffinities,
                 mutedRules = mutedRules,
                 prefs = prefs,
                 bookmarkedTexts = bookmarkTextsDeferred?.await().orEmpty(),
@@ -1830,6 +1862,24 @@ class XRepository(
 
     suspend fun markShowLessFromAuthor(tweet: Tweet): FeedbackUndoToken =
         rankingSignals.markShowLessFromAuthor(tweet)
+
+    suspend fun markCreatorAsNsfw(
+        tweet: Tweet,
+        removedTweets: List<Tweet> = listOf(tweet),
+    ): FeedbackUndoToken = withContext(Dispatchers.IO) {
+        val token = rankingSignals.markCreatorAsNsfw(tweet, removedTweets)
+        val authorLower = tweet.author.handle.trim().removePrefix("@").lowercase()
+        if (authorLower.isNotBlank()) {
+            db.tweetCacheDao().deleteByBucketsAndAuthor(
+                buckets = listOf(FeedType.FOR_YOU.name, FeedType.FOLLOWING.name),
+                handleLower = authorLower,
+            )
+        }
+        token
+    }
+
+    suspend fun unflagRiskyCreator(handleLower: String) =
+        rankingSignals.unflagRiskyCreator(handleLower)
 
     suspend fun undoRankingFeedback(token: FeedbackUndoToken) =
         rankingSignals.undoFeedback(token)

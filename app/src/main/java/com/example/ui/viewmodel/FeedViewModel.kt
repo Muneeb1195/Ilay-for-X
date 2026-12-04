@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -192,14 +193,20 @@ class FeedViewModel(
                     }
                 }
         }
-        // Immediately reflect local Mute/Block/Keyword rule changes in the displayed feed & pending background posts
+        // Immediately reflect local Mute/Block/Keyword/NSFW rule & preference changes in the displayed feed & pending background posts
         viewModelScope.launch {
             var previousModSignature = -1
-            combine(repository.userModerationsFlow, repository.mutedRulesFlow) { mods, rules ->
-                mods to rules
-            }.collect { (mods, rules) ->
+            var previousSuppressedSize = -1
+            var previousExcludeRisky: Boolean? = null
+            combine(
+                repository.userModerationsFlow,
+                repository.mutedRulesFlow,
+                repository.riskySuppressedHandlesFlow,
+                repository.preferencesFlow.map { it.excludeRiskyAndNsfw }.distinctUntilChanged(),
+            ) { mods, rules, suppressedHandles, excludeRisky ->
+                FilterSignals(mods, rules, suppressedHandles.size, excludeRisky)
+            }.collect { (mods, rules, suppressedSize, excludeRisky) ->
                 val activeCount = mods.size + rules.size
-                val excludeRisky = preferences.value.excludeRiskyAndNsfw
                 pendingBackgroundPage = pendingBackgroundPage?.let { page ->
                     val filteredPending = repository.filterTweetsForFeed(
                         tweets = page.tweets,
@@ -217,9 +224,12 @@ class FeedViewModel(
                         moderations = mods,
                         excludeRiskyAndNsfw = excludeRisky,
                     )
+                    val shouldReloadFromCache = (previousModSignature > activeCount) ||
+                        (previousSuppressedSize > suppressedSize) ||
+                        (previousExcludeRisky != null && previousExcludeRisky != excludeRisky)
                     if (filtered.size != currentTweets.size) {
                         _uiState.update { it.copy(tweets = filtered) }
-                    } else if (previousModSignature > activeCount) {
+                    } else if (shouldReloadFromCache) {
                         val reranked = repository.getCachedTimeline(_uiState.value.selectedFeed)
                         if (reranked.isNotEmpty()) {
                             _uiState.update { it.copy(tweets = reranked) }
@@ -227,6 +237,8 @@ class FeedViewModel(
                     }
                 }
                 previousModSignature = activeCount
+                previousSuppressedSize = suppressedSize
+                previousExcludeRisky = excludeRisky
             }
         }
         // Auto-retry active feed after user passes interactive WebView verification for a blocked mirror
@@ -553,12 +565,61 @@ class FeedViewModel(
         }
     }
 
+    fun markCreatorAsNsfw(tweet: Tweet) {
+        val handle = tweet.author.handle.trim().removePrefix("@")
+        val handleLower = handle.lowercase()
+        val removedTweets = _uiState.value.tweets.filter { item ->
+            item.id == tweet.id ||
+                (handleLower.isNotBlank() && (
+                    item.author.handle.trim().removePrefix("@").equals(handleLower, ignoreCase = true) ||
+                        item.repostedBy?.trim()?.removePrefix("@").equals(handleLower, ignoreCase = true)
+                    ))
+        }.ifEmpty { listOf(tweet) }
+        val removedIds = removedTweets.mapTo(HashSet()) { it.id }
+
+        pendingBackgroundPage = pendingBackgroundPage?.let { page ->
+            page.copy(
+                tweets = page.tweets.filterNot { item ->
+                    item.id in removedIds ||
+                        (handleLower.isNotBlank() && (
+                            item.author.handle.trim().removePrefix("@").equals(handleLower, ignoreCase = true) ||
+                                item.repostedBy?.trim()?.removePrefix("@").equals(handleLower, ignoreCase = true)
+                            ))
+                }
+            )
+        }
+        _uiState.update { cur ->
+            cur.copy(tweets = cur.tweets.filterNot { it.id in removedIds })
+        }
+        viewModelScope.launch {
+            val undoToken = repository.markCreatorAsNsfw(tweet, removedTweets = removedTweets)
+            val label = if (handle.isNotBlank()) {
+                "Hidden @$handle from For You & Following"
+            } else {
+                "Hidden post & creator from For You & Following"
+            }
+            _feedbackSnackbars.tryEmit(
+                FeedFeedbackSnackbar(
+                    message = label,
+                    undoToken = undoToken,
+                )
+            )
+        }
+    }
+
     fun undoFeedback(token: FeedbackUndoToken) {
         viewModelScope.launch {
             repository.undoRankingFeedback(token)
+            val toRestore = if (token.isNsfwReport) {
+                token.removedTweets.ifEmpty { listOf(token.tweet) }
+            } else {
+                listOf(token.tweet)
+            }
             _uiState.update { cur ->
-                if (cur.tweets.any { it.id == token.tweet.id }) cur
-                else cur.copy(tweets = listOf(token.tweet) + cur.tweets)
+                val existingIds = cur.tweets.mapTo(HashSet(cur.tweets.size)) { it.id }
+                val missing = toRestore.filter { it.id !in existingIds }
+                if (missing.isEmpty()) cur
+                else cur.copy(tweets = missing + cur.tweets)
             }
         }
     }
@@ -599,6 +660,13 @@ class FeedViewModel(
             cur.copy(tweets = cur.tweets.map { if (it.id == updated.id) updated else it })
         }
     }
+
+    private data class FilterSignals(
+        val mods: List<com.example.data.local.UserModerationEntity>,
+        val rules: List<com.example.data.local.MutedRuleEntity>,
+        val suppressedSize: Int,
+        val excludeRisky: Boolean,
+    )
 
     companion object {
         fun factory(repository: XRepository): ViewModelProvider.Factory =

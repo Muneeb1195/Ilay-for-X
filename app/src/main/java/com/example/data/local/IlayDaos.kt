@@ -68,6 +68,9 @@ interface TweetCacheDao {
 
     @Query("DELETE FROM cached_tweets WHERE tweetId = :tweetId")
     suspend fun deleteByTweetId(tweetId: String)
+
+    @Query("DELETE FROM cached_tweets WHERE feedBucket IN (:buckets) AND LOWER(authorHandle) = :handleLower")
+    suspend fun deleteByBucketsAndAuthor(buckets: List<String>, handleLower: String)
 }
 
 @Dao
@@ -137,6 +140,12 @@ interface AffinityDao {
 
     @Query("SELECT COUNT(*) FROM author_affinities WHERE isRiskyOrNsfw = 1")
     fun observeRiskySuppressedCount(): Flow<Int>
+
+    @Query("SELECT * FROM author_affinities WHERE isRiskyOrNsfw = 1 ORDER BY lastInteractedEpochMs DESC")
+    fun observeRiskySuppressed(): Flow<List<AuthorAffinityEntity>>
+
+    @Query("SELECT handleLower FROM author_affinities WHERE isRiskyOrNsfw = 1")
+    fun observeRiskySuppressedHandles(): Flow<List<String>>
 
     @Query("SELECT * FROM author_affinities")
     suspend fun getAllOnce(): List<AuthorAffinityEntity>

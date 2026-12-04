@@ -170,6 +170,10 @@ object NitterHtmlParser {
             .ifBlank { TITLE_ATTR_REGEX.find(joinBlock)?.groupValues?.getOrNull(1).orEmpty() }
 
         val isVerified = profileRegion.contains("verified-icon")
+        val profileLower = profileRegion.lowercase(Locale.US)
+        val isProfileSensitive = profileLower.contains("sensitive-media") ||
+            profileLower.contains("potentially sensitive content") ||
+            profileLower.contains("mark media as sensitive")
 
         var tweetsCount = 0L
         var followingCount = 0L
@@ -198,6 +202,7 @@ object NitterHtmlParser {
             followingCount = followingCount,
             tweetsCount = tweetsCount,
             joinedLabel = joinedLabel,
+            isSensitive = isProfileSensitive,
         )
     }
 
@@ -383,6 +388,12 @@ object NitterHtmlParser {
             }
         }
 
+        val outerLower = outerPart.lowercase(Locale.US)
+        val hasNitterSensitiveMarker = outerLower.contains("""class="sensitive""") ||
+            outerLower.contains("""sensitive-warning""") ||
+            outerLower.contains("""potentially sensitive""") ||
+            outerLower.contains("""nsfw-warning""")
+
         val author = XUser(
             id = handle.lowercase(Locale.US),
             handle = handle,
@@ -409,6 +420,7 @@ object NitterHtmlParser {
                 quotes = quotes,
                 likes = likes,
             ),
+            isSensitive = hasNitterSensitiveMarker,
             sourceLabel = sourceInfo,
         )
     }

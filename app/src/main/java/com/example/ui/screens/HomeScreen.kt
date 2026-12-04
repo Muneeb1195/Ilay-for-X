@@ -143,6 +143,7 @@ fun HomeScreen(
     onOpenMedia: (List<MediaAttachment>, Int) -> Unit,
     onNotInterested: (Tweet) -> Unit = {},
     onShowLessFromAuthor: (Tweet) -> Unit = {},
+    onMarkAsNsfw: (Tweet) -> Unit = {},
     onRecordImpressions: (List<TweetImpressionEvent>) -> Unit = {},
     onDismissOnboardingHints: () -> Unit = {},
     onDismissStatusBanner: () -> Unit = {},
@@ -516,6 +517,7 @@ fun HomeScreen(
                                     onDelete = if (canDelete) onDeleteTweet else null,
                                     onNotInterested = onNotInterested,
                                     onShowLessFromAuthor = if (!canDelete) onShowLessFromAuthor else null,
+                                    onMarkAsNsfw = if (!canDelete) onMarkAsNsfw else null,
                                 )
                             }
 

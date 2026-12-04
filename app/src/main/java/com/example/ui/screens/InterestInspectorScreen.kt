@@ -100,6 +100,8 @@ fun InterestInspectorScreen(
     onSetExcludeRiskyAndNsfw: (Boolean) -> Unit,
     onClearSeenHistory: () -> Unit,
     onResetAllSignals: () -> Unit,
+    suppressedCreators: List<AuthorAffinityEntity> = emptyList(),
+    onUnflagSuppressedCreator: (String) -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var topicDraft by rememberSaveable { mutableStateOf("") }
@@ -303,7 +305,7 @@ fun InterestInspectorScreen(
                     }
 
                     1 -> {
-                        if (creators.isEmpty()) {
+                        if (creators.isEmpty() && suppressedCreators.isEmpty()) {
                             item(key = "creators_empty") {
                                 InspectorEmptyCard(
                                     title = "No creator signals yet",
@@ -311,13 +313,43 @@ fun InterestInspectorScreen(
                                 )
                             }
                         } else {
-                            items(items = creators, key = { "creator_${it.handleLower}" }) { creator ->
-                                CreatorAffinityCard(
-                                    creator = creator,
-                                    onTogglePin = { onTogglePinCreator(creator) },
-                                    onToggleShowLess = { onToggleShowLessCreator(creator) },
-                                    onReset = { onResetCreator(creator.handleLower) },
-                                )
+                            if (creators.isNotEmpty()) {
+                                items(items = creators, key = { "creator_${it.handleLower}" }) { creator ->
+                                    CreatorAffinityCard(
+                                        creator = creator,
+                                        onTogglePin = { onTogglePinCreator(creator) },
+                                        onToggleShowLess = { onToggleShowLessCreator(creator) },
+                                        onReset = { onResetCreator(creator.handleLower) },
+                                    )
+                                }
+                            }
+                            if (suppressedCreators.isNotEmpty()) {
+                                item(key = "suppressed_creators_header") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = if (creators.isNotEmpty()) 8.dp else 0.dp, bottom = 2.dp)
+                                            .testTag("suppressed_creators_header"),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.inspector_suppressed_creators_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.inspector_suppressed_creators_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                items(items = suppressedCreators, key = { "suppressed_${it.handleLower}" }) { suppressed ->
+                                    SuppressedNsfwCreatorCard(
+                                        creator = suppressed,
+                                        onUnflag = { onUnflagSuppressedCreator(suppressed.handleLower) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -650,6 +682,65 @@ private fun CreatorAffinityCard(
                 if (opens > 0) InspectorStatPill("$opens opens")
                 if (creator.totalDwellSeconds > 0) InspectorStatPill("${creator.totalDwellSeconds}s read")
                 if (creator.skipsCount > 0) InspectorStatPill("${creator.skipsCount} skips")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuppressedNsfwCreatorCard(
+    creator: AuthorAffinityEntity,
+    onUnflag: () -> Unit,
+) {
+    val label = creator.displayName.ifBlank { "@${creator.handleLower}" }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("suppressed_creator_card_${creator.handleLower}"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "@${creator.handleLower}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = onUnflag,
+                shape = CircleShape,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("unflag_nsfw_creator_${creator.handleLower}"),
+            ) {
+                Text(
+                    text = stringResource(R.string.inspector_unflag_creator_action),
+                    maxLines = 1,
+                )
             }
         }
     }

@@ -551,6 +551,7 @@ fun IlayAppRoot(
                                     onOpenMedia = { list, idx -> lightboxMedia = list to idx },
                                     onNotInterested = feedViewModel::markNotInterested,
                                     onShowLessFromAuthor = feedViewModel::markShowLessFromAuthor,
+                                    onMarkAsNsfw = feedViewModel::markCreatorAsNsfw,
                                     onRecordImpressions = feedViewModel::recordViewportImpressions,
                                     onDismissOnboardingHints = feedViewModel::dismissOnboardingHints,
                                     onDismissStatusBanner = feedViewModel::dismissStatusBanner,
@@ -1104,6 +1105,7 @@ fun IlayAppRoot(
                                 val seenCount by inspectorVm.seenCount.collectAsStateWithLifecycle()
                                 val dismissedCount by inspectorVm.dismissedCount.collectAsStateWithLifecycle()
                                 val riskySuppressedCount by inspectorVm.riskySuppressedCount.collectAsStateWithLifecycle()
+                                val suppressedCreators by inspectorVm.suppressedCreators.collectAsStateWithLifecycle()
                                 LaunchedEffect(inspectorVm) {
                                     inspectorVm.events.collect { msg -> snackbarHostState.showSnackbar(msg) }
                                 }
@@ -1127,6 +1129,8 @@ fun IlayAppRoot(
                                     onSetExcludeRiskyAndNsfw = inspectorVm::setExcludeRiskyAndNsfw,
                                     onClearSeenHistory = inspectorVm::clearSeenHistory,
                                     onResetAllSignals = inspectorVm::resetAllSafeSignals,
+                                    suppressedCreators = suppressedCreators,
+                                    onUnflagSuppressedCreator = inspectorVm::unflagRiskyCreator,
                                 )
                             }
                             }

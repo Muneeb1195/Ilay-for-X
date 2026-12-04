@@ -38,6 +38,9 @@ class InterestInspectorViewModel(
     val riskySuppressedCount: StateFlow<Int> = repository.riskySuppressedCountFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val suppressedCreators: StateFlow<List<AuthorAffinityEntity>> = repository.riskySuppressedCreatorsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
@@ -103,6 +106,14 @@ class InterestInspectorViewModel(
         viewModelScope.launch {
             repository.resetAuthorAffinity(handleLower)
             _events.tryEmit("Cleared local signals for @$handleLower")
+        }
+    }
+
+    fun unflagRiskyCreator(handleLower: String) {
+        viewModelScope.launch {
+            repository.unflagRiskyCreator(handleLower)
+            val clean = handleLower.trim().removePrefix("@")
+            _events.tryEmit("Restored @$clean to For You & Following")
         }
     }
 

@@ -23,6 +23,7 @@ data class XUser(
     val isFollowing: Boolean = false,
     val isMuted: Boolean = false,
     val isBlocked: Boolean = false,
+    val isSensitive: Boolean = false,
 )
 
 enum class MediaType { PHOTO, VIDEO, GIF }

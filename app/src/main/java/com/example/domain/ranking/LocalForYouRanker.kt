@@ -632,7 +632,7 @@ class LocalForYouRanker {
         )
 
         private val RISKY_PROMO_PHRASE_REGEX = Regex(
-            pattern = """(?i)(?:spicy\s+(?:link|page|site|pics?|videos?|content|vip)|vip\s+(?:page|link|content)\s+(?:in\s+bio|below)|(?:free|my)\s+o\.?f\.?\s+(?:link|page|in\s+bio)|top\s+\d+(?:\.\d+)?%\s+on\s+of|18\+\s+only|adults?\s+only|link\s+in\s+bio\s*(?:🔞|🔥|💦|🍑|😈)|🔞|💦💦)""",
+            pattern = """(?i)(?:spicy\s+(?:link|page|site|pics?|videos?|content|vip)|vip\s+(?:page|link|content)\s+(?:in\s+bio|below)|(?:free|my)\s+o\.?f\.?\s+(?:link|page|in\s+bio)|top\s+\d+(?:\.\d+)?%\s+on\s+of|18\+\s+only|adults?\s+only|(?:subscribe|sub)\s+to\s+my\s+(?:of|onlyfans|fansly|vip|free\s+page)|(?:custom|private)\s+(?:videos?|content)\s+(?:in\s+dm|available)|dm\s+(?:me\s+)?for\s+(?:nudes|content|menu|rates)|link\s+in\s+bio[^.\n]{0,24}(?:18\+|nsfw|onlyfans|fansly|uncensored|spicy|🔞|💦|🍑)|link\s+in\s+bio\s*(?:🔞|🔥|💦|🍑|😈)|🔞|💦💦)""",
         )
 
         private val RISKY_HANDLE_SUBSTRINGS = listOf(
@@ -667,6 +667,9 @@ class LocalForYouRanker {
         private val RISKY_DOMAINS = listOf(
             "onlyfans.com",
             "fansly.com",
+            "fans.ly",
+            "of.tv",
+            "slushy.com",
             "manyvids.com",
             "justfor.fans",
             "loyalfans.com",
@@ -678,6 +681,8 @@ class LocalForYouRanker {
             "xhamster.com",
             "redtube.com",
             "spankbang.com",
+            "faphouse.com",
+            "motherless.com",
             "chaturbate.com",
             "stripchat.com",
             "myfreecams.com",
@@ -689,6 +694,14 @@ class LocalForYouRanker {
             "hanime.tv",
             "redgifs.com",
             "erome.com",
+            "kemono.su",
+            "kemono.party",
+            "coomer.su",
+            "coomer.party",
+            "simpcity.su",
+            "bunkr.",
+            "cyberdrop.",
+            "literotica.com",
         )
 
         private val GENERIC_SKIP_DOMAINS = setOf(
@@ -735,11 +748,45 @@ class LocalForYouRanker {
             user: XUser,
             suppressedRiskyHandles: Set<String> = emptySet(),
         ): Boolean {
+            if (user.isSensitive) return true
             val cleanHandle = user.handle.trim().removePrefix("@").lowercase()
             if (cleanHandle.isNotBlank() && cleanHandle in suppressedRiskyHandles) return true
             if (isRiskyOrNsfwHandleOrText(user.handle, user.displayName, user.bio)) return true
             val siteLower = user.websiteUrl.lowercase()
-            return siteLower.isNotBlank() && RISKY_DOMAINS.any { siteLower.contains(it) }
+            if (siteLower.isNotBlank() &&
+                (RISKY_DOMAINS.any { siteLower.contains(it) } ||
+                    isRiskyOrNsfwHandleOrText("", "", siteLower))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Returns true when [tweet]'s primary author exhibits creator-level or self-posted NSFW
+         * signals (flagged account profile, flagged self-media/tweet, adult bio/links, or adult promo
+         * copy) and should be automatically persisted to the local NSFW creator suppression list.
+         * Intentionally avoids suppressing safe creators merely for quoting/replying to someone else.
+         */
+        fun shouldAutoSuppressAuthor(tweet: Tweet): Boolean {
+            if (isRiskyOrNsfwUser(tweet.author)) return true
+            if (tweet.isSensitive) return true
+            if (isRiskyOrNsfwHandleOrText("", "", tweet.text)) return true
+            if (tweet.media.any {
+                    it.altText.isNotBlank() && isRiskyOrNsfwHandleOrText("", "", it.altText)
+                }
+            ) {
+                return true
+            }
+            tweet.linkPreview?.let { lp ->
+                val urlLower = "${lp.url} ${lp.domain} ${lp.displayUrl}".lowercase()
+                if (RISKY_DOMAINS.any { urlLower.contains(it) }) return true
+                if (isRiskyOrNsfwHandleOrText("", lp.title, lp.description)) return true
+            }
+            tweet.article?.let { art ->
+                if (isRiskyOrNsfwHandleOrText("", art.title, art.previewText)) return true
+            }
+            return false
         }
 
         fun isRiskyOrNsfwTweet(
@@ -764,6 +811,12 @@ class LocalForYouRanker {
             }
 
             if (isRiskyOrNsfwHandleOrText("", "", tweet.text)) return true
+            if (tweet.media.any {
+                    it.altText.isNotBlank() && isRiskyOrNsfwHandleOrText("", "", it.altText)
+                }
+            ) {
+                return true
+            }
 
             tweet.quotedTweet?.let { qt ->
                 if (qt.isSensitive ||

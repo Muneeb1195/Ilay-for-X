@@ -92,6 +92,7 @@
     <string name="settings_default_links_status_pending">Approval needed in Android Settings</string>
     <string name="tweet_not_interested_action">Not interested in this post</string>
     <string name="tweet_show_less_author_action">Show less from @%1$s</string>
+    <string name="tweet_mark_nsfw_action">Mark @%1$s as NSFW</string>
     <string name="snackbar_undo">Undo</string>
     <string name="settings_open_inspector_cta">Inspect &amp; Tune Your Interests</string>
     <string name="settings_open_inspector_subtitle">View learned topics, creator weights, seen history, and the Risky &amp; NSFW Firewall</string>
@@ -109,6 +110,10 @@
     <string name="cd_inspector_pin_creator">Pin boost creator</string>
     <string name="cd_inspector_show_less_creator">Show less from creator</string>
     <string name="cd_inspector_reset_creator">Reset creator signals</string>
+    <string name="inspector_suppressed_creators_title">Hidden NSFW Creators</string>
+    <string name="inspector_suppressed_creators_subtitle">Hidden from For You and Following, while still accessible in Search and Profiles.</string>
+    <string name="inspector_unflag_creator_action">Restore</string>
+    <string name="cd_inspector_unflag_creator">Restore hidden creator to timelines</string>
     <string name="gif_tap_to_play">GIF · Tap to play</string>
     <string name="gif_badge">GIF</string>
     <string name="cd_play_gif">Play GIF inline</string>

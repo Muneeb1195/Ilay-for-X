@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.ThumbDownOffAlt
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -216,6 +217,7 @@ fun SwipeableTweetCard(
     onDelete: ((Tweet) -> Unit)? = null,
     onNotInterested: ((Tweet) -> Unit)? = null,
     onShowLessFromAuthor: ((Tweet) -> Unit)? = null,
+    onMarkAsNsfw: ((Tweet) -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val densityLocal = LocalDensity.current
@@ -243,6 +245,7 @@ fun SwipeableTweetCard(
             onDelete = onDelete,
             onNotInterested = onNotInterested,
             onShowLessFromAuthor = onShowLessFromAuthor,
+            onMarkAsNsfw = onMarkAsNsfw,
         )
         return
     }
@@ -443,6 +446,7 @@ fun SwipeableTweetCard(
             onDelete = onDelete,
             onNotInterested = onNotInterested,
             onShowLessFromAuthor = onShowLessFromAuthor,
+            onMarkAsNsfw = onMarkAsNsfw,
         )
     }
 }
@@ -483,6 +487,7 @@ fun TweetCardContent(
     onDelete: ((Tweet) -> Unit)? = null,
     onNotInterested: ((Tweet) -> Unit)? = null,
     onShowLessFromAuthor: ((Tweet) -> Unit)? = null,
+    onMarkAsNsfw: ((Tweet) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val host = LocalTweetCardHost.current
@@ -716,6 +721,17 @@ fun TweetCardContent(
                                         onShowLessFromAuthor(tweet)
                                     },
                                     modifier = Modifier.testTag("more_show_less_btn_${tweet.id}"),
+                                )
+                            }
+                            if (onMarkAsNsfw != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tweet_mark_nsfw_action, displayHandle)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onMarkAsNsfw(tweet)
+                                    },
+                                    modifier = Modifier.testTag("more_mark_nsfw_btn_${tweet.id}"),
                                 )
                             }
                             if (onDelete != null) {

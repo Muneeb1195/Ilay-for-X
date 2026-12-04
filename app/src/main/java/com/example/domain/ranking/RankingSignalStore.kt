@@ -22,10 +22,12 @@ data class TweetImpressionEvent(
 
 data class FeedbackUndoToken(
     val isNotInterestedPost: Boolean,
+    val isNsfwReport: Boolean = false,
     val tweet: Tweet,
     val previousSeen: SeenTweetEntity? = null,
     val affectedTopics: List<String> = emptyList(),
     val previousAffinity: AuthorAffinityEntity? = null,
+    val removedTweets: List<Tweet> = emptyList(),
 )
 
 /**
@@ -50,6 +52,8 @@ class RankingSignalStore(
     val seenCountFlow: Flow<Int> = db.seenTweetDao().observeSeenCount()
     val dismissedCountFlow: Flow<Int> = db.seenTweetDao().observeDismissedCount()
     val riskySuppressedCountFlow: Flow<Int> = db.affinityDao().observeRiskySuppressedCount()
+    val riskySuppressedCreatorsFlow: Flow<List<AuthorAffinityEntity>> = db.affinityDao().observeRiskySuppressed()
+    val riskySuppressedHandlesFlow: Flow<List<String>> = db.affinityDao().observeRiskySuppressedHandles()
 
     /**
      * One-time startup/upgrade hygiene:
@@ -148,6 +152,34 @@ class RankingSignalStore(
         db.affinityDao().upsert(zeroOutAsRisky(existing.copy(displayName = displayName.ifBlank { existing.displayName }), nowProvider()))
     }
 
+    suspend fun flagDetectedRiskyCreators(creators: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        if (creators.isEmpty()) return@withContext
+        val now = nowProvider()
+        val alreadySuppressed = db.affinityDao().getRiskySuppressedHandlesOnce().toHashSet()
+        creators.distinctBy { it.first.trim().removePrefix("@").lowercase() }.forEach { (rawHandle, displayName) ->
+            val lower = rawHandle.trim().removePrefix("@").lowercase()
+            if (lower.isBlank() || lower in alreadySuppressed) return@forEach
+            val existing = db.affinityDao().getByHandle(lower)
+                ?: AuthorAffinityEntity(handleLower = lower, displayName = displayName)
+            db.affinityDao().upsert(
+                zeroOutAsRisky(
+                    existing.copy(displayName = displayName.ifBlank { existing.displayName }),
+                    now,
+                )
+            )
+            alreadySuppressed.add(lower)
+        }
+    }
+
+    suspend fun unflagRiskyCreator(handleLower: String) = withContext(Dispatchers.IO) {
+        val clean = handleLower.trim().removePrefix("@").lowercase()
+        if (clean.isBlank()) return@withContext
+        val existing = db.affinityDao().getByHandle(clean) ?: return@withContext
+        if (existing.isRiskyOrNsfw) {
+            db.affinityDao().deleteByHandle(clean)
+        }
+    }
+
     suspend fun recordProfileVisit(user: XUser) = withContext(Dispatchers.IO) {
         val lower = user.handle.trim().removePrefix("@").lowercase()
         if (lower.isBlank()) return@withContext
@@ -184,9 +216,7 @@ class RankingSignalStore(
         // Hard Risky & NSFW Firewall: even if the user interacts with or opens a risky/NSFW tweet,
         // write ZERO creator affinity and ZERO topic weights, and flag risky creators locally.
         if (LocalForYouRanker.isRiskyOrNsfwTweet(tweet, suppressed)) {
-            if (tweet.isSensitive || LocalForYouRanker.isRiskyOrNsfwUser(tweet.author, suppressed) ||
-                LocalForYouRanker.isRiskyOrNsfwHandleOrText("", "", tweet.text)
-            ) {
+            if (LocalForYouRanker.shouldAutoSuppressAuthor(tweet)) {
                 flagCreatorAsRiskyOrNsfw(tweet.author.handle, tweet.author.displayName)
             }
             return@withContext
@@ -400,8 +430,72 @@ class RankingSignalStore(
         )
     }
 
+    suspend fun markCreatorAsNsfw(
+        tweet: Tweet,
+        removedTweets: List<Tweet> = listOf(tweet),
+    ): FeedbackUndoToken = withContext(Dispatchers.IO) {
+        val now = nowProvider()
+        val authorLower = tweet.author.handle.trim().removePrefix("@").lowercase()
+        val prevAffinity = if (authorLower.isNotBlank()) db.affinityDao().getByHandle(authorLower) else null
+        val prevSeen = if (tweet.id.isNotBlank()) db.seenTweetDao().getById(tweet.id) else null
+
+        if (authorLower.isNotBlank()) {
+            val base = prevAffinity ?: AuthorAffinityEntity(
+                handleLower = authorLower,
+                displayName = tweet.author.displayName,
+            )
+            db.affinityDao().upsert(
+                zeroOutAsRisky(
+                    base.copy(displayName = tweet.author.displayName.ifBlank { base.displayName }),
+                    now,
+                )
+            )
+        }
+
+        if (tweet.id.isNotBlank()) {
+            db.seenTweetDao().upsert(
+                SeenTweetEntity(
+                    tweetId = tweet.id,
+                    authorHandleLower = authorLower,
+                    firstSeenEpochMs = prevSeen?.firstSeenEpochMs ?: now,
+                    lastSeenEpochMs = now,
+                    viewCount = maxOf(1, prevSeen?.viewCount ?: 0),
+                    totalDwellMs = prevSeen?.totalDwellMs ?: 0L,
+                    wasInteracted = false,
+                    wasSkipped = true,
+                    isDismissed = true,
+                )
+            )
+        }
+
+        FeedbackUndoToken(
+            isNotInterestedPost = false,
+            isNsfwReport = true,
+            tweet = tweet,
+            previousSeen = prevSeen,
+            previousAffinity = prevAffinity,
+            removedTweets = removedTweets,
+        )
+    }
+
     suspend fun undoFeedback(token: FeedbackUndoToken) = withContext(Dispatchers.IO) {
-        if (token.isNotInterestedPost) {
+        if (token.isNsfwReport) {
+            val authorLower = token.tweet.author.handle.trim().removePrefix("@").lowercase()
+            if (authorLower.isNotBlank()) {
+                if (token.previousAffinity != null) {
+                    db.affinityDao().upsert(token.previousAffinity)
+                } else {
+                    db.affinityDao().deleteByHandle(authorLower)
+                }
+            }
+            if (token.tweet.id.isNotBlank()) {
+                if (token.previousSeen != null) {
+                    db.seenTweetDao().upsert(token.previousSeen)
+                } else {
+                    db.seenTweetDao().deleteById(token.tweet.id)
+                }
+            }
+        } else if (token.isNotInterestedPost) {
             if (token.previousSeen != null) {
                 db.seenTweetDao().upsert(token.previousSeen)
             } else {
