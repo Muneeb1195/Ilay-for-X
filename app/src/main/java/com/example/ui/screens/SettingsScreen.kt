@@ -95,6 +95,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenCategory: (SettingsCategory) -> Unit,
     onOpenAccountSwitcher: () -> Unit,
+    availableUpdateTag: String? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -190,6 +191,7 @@ fun SettingsScreen(
                 endpointCount = endpointDiagnostics.size,
                 hasCustomProxy = preferences.customProxyBaseUrl.isNotBlank(),
                 fallbackHost = com.example.data.remote.NitterHtmlParser.displayHost(preferences.customProxyBaseUrl),
+                availableUpdateTag = availableUpdateTag,
             ),
         ),
     )

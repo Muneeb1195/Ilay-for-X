@@ -86,9 +86,12 @@ import com.example.data.local.EndpointHashEntity
 import com.example.data.local.MutedRuleEntity
 import com.example.data.local.UserModerationEntity
 import com.example.data.remote.AdaptiveImageQualitySelector
+import com.example.domain.model.AppReleaseInfo
+import com.example.domain.model.AppUpdateStatus
 import com.example.domain.model.FeedDensity
 import com.example.domain.model.ImageQualityMode
 import com.example.domain.model.SwipeAction
+import com.example.ui.components.AppUpdateSettingsCard
 import com.example.ui.components.DefaultLinkHandlerHelper
 import com.example.ui.components.IlayLoadingIndicator
 import com.example.ui.theme.AccentPreset
@@ -141,6 +144,12 @@ fun SettingsCategoryScreen(
     onSetAutoFallbackMirrors: (Boolean) -> Unit = {},
     onVerifyActiveMirror: () -> Unit = {},
     onClearMirrorCookies: () -> Unit = {},
+    installedVersionName: String = com.example.BuildConfig.VERSION_NAME,
+    updateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
+    availableUpdate: AppReleaseInfo? = null,
+    lastUpdateCheckedEpochMs: Long = 0L,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdateDownloadUrl: (String) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -261,6 +270,16 @@ fun SettingsCategoryScreen(
                                 activeAccount = activeAccount,
                                 accountCount = accountCount,
                                 onOpenAccountSwitcher = onOpenAccountSwitcher,
+                            )
+                        }
+                        item(key = "cat_updates") {
+                            AppUpdateSettingsCard(
+                                installedVersionName = installedVersionName,
+                                updateStatus = updateStatus,
+                                availableUpdate = availableUpdate,
+                                lastCheckedEpochMs = lastUpdateCheckedEpochMs,
+                                onCheckForUpdates = onCheckForUpdates,
+                                onOpenDownloadUrl = onOpenUpdateDownloadUrl,
                             )
                         }
                         item(key = "cat_network") {

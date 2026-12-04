@@ -133,4 +133,19 @@
     <string name="nitter_auto_fallback_title">Auto-Fallback Backup Mirrors</string>
     <string name="nitter_auto_fallback_subtitle">Automatically rotate across healthy Nitter mirrors if the primary instance is blocked or throttled</string>
     <string name="nitter_clear_cookies_cta">Clear Cookies</string>
+    <string name="update_section_title">App Updates</string>
+    <string name="update_dialog_title">Update Available</string>
+    <string name="update_dialog_cta_update">Update</string>
+    <string name="update_dialog_cta_later">Later</string>
+    <string name="update_dialog_cta_skip">Skip</string>
+    <string name="update_dialog_notes_fallback">A new stable GitHub release is available for Ilay for X.</string>
+    <string name="update_settings_installed_version">Installed v%1$s · %2$s</string>
+    <string name="update_settings_check_cta">Check for updates</string>
+    <string name="update_settings_checking">Checking GitHub releases…</string>
+    <string name="update_settings_up_to_date">You\'re on the latest stable version</string>
+    <string name="update_settings_never_checked">Not checked yet · Checks once daily on launch</string>
+    <string name="update_settings_last_checked">Last checked %1$s</string>
+    <string name="update_settings_download_apk_cta">Download APK</string>
+    <string name="update_settings_open_release_cta">Open Release</string>
+    <string name="update_settings_release_notes_cta">Release Notes</string>
 </resources>

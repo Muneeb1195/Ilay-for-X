@@ -108,6 +108,7 @@ object SettingsHubSummaryFormatter {
         endpointCount: Int,
         hasCustomProxy: Boolean,
         fallbackHost: String = "",
+        availableUpdateTag: String? = null,
     ): String {
         val accountPart = when {
             activeAccount != null && accountCount > 1 -> "@${activeAccount.handle} (+${accountCount - 1})"
@@ -119,10 +120,16 @@ object SettingsHubSummaryFormatter {
         } else {
             "Sync X endpoints"
         }
-        return when {
+        val baseSummary = when {
             fallbackHost.isNotBlank() -> "$accountPart · $fallbackHost · $endpointPart"
             hasCustomProxy -> "$accountPart · Custom proxy · $endpointPart"
             else -> "$accountPart · $endpointPart"
+        }
+        val cleanTag = availableUpdateTag?.trim()?.takeIf { it.isNotBlank() }
+        return if (cleanTag != null) {
+            "$baseSummary · Update $cleanTag available"
+        } else {
+            baseSummary
         }
     }
 }

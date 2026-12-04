@@ -6,6 +6,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.example.data.local.IlayDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.data.remote.GitHubReleaseClient
 import com.example.data.remote.IlayImageCache
 import com.example.data.remote.LinkPreviewResolver
 import com.example.data.remote.NitterCookieStore
@@ -15,6 +16,7 @@ import com.example.data.remote.PublicFallbackClient
 import com.example.data.remote.XClientTransactionIdProvider
 import com.example.data.remote.XEndpointRegistry
 import com.example.data.remote.XGraphqlClient
+import com.example.data.repository.AppUpdateCoordinator
 import com.example.data.repository.BookmarkRepository
 import com.example.data.repository.XRepository
 import com.example.data.repository.XSearchRepository
@@ -103,6 +105,17 @@ class AppContainer(application: Application) {
         searchRepository = searchRepository,
         bookmarkRepository = bookmarkRepository,
         nitterVerificationCoordinator = nitterVerificationCoordinator,
+    )
+
+    val gitHubReleaseClient: GitHubReleaseClient = GitHubReleaseClient(
+        okHttpClient = okHttpClient,
+        moshi = moshi,
+    )
+
+    val appUpdateCoordinator: AppUpdateCoordinator = AppUpdateCoordinator(
+        preferencesRepository = preferencesRepository,
+        releaseClient = gitHubReleaseClient,
+        moshi = moshi,
     )
 
     init {

@@ -10,7 +10,11 @@ import com.example.data.local.EndpointHashEntity
 import com.example.data.local.MutedRuleEntity
 import com.example.data.local.UserModerationEntity
 import com.example.data.remote.NitterHtmlParser
+import com.example.BuildConfig
+import com.example.data.repository.AppUpdateCoordinator
 import com.example.data.repository.XRepository
+import com.example.domain.model.AppReleaseInfo
+import com.example.domain.model.AppUpdateStatus
 import com.example.domain.model.FeedDensity
 import com.example.domain.model.ImageQualityMode
 import com.example.domain.model.SwipeAction
@@ -26,7 +30,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class SettingsViewModel(private val repository: XRepository) : ViewModel() {
+class SettingsViewModel(
+    private val repository: XRepository,
+    private val appUpdateCoordinator: AppUpdateCoordinator? = null,
+) : ViewModel() {
     val preferences: StateFlow<AppPreferences> = repository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
 
@@ -49,6 +56,14 @@ class SettingsViewModel(private val repository: XRepository) : ViewModel() {
     val cooldownMirrorCount: StateFlow<Int> = repository.nitterMirrorCoordinator.cooldownMirrorCount
     val mirrorCookieCount: StateFlow<Int> = repository.nitterCookieStore.totalCookieCount
 
+    val updateStatus: StateFlow<AppUpdateStatus> = appUpdateCoordinator?.status
+        ?: MutableStateFlow<AppUpdateStatus>(AppUpdateStatus.Idle).asStateFlow()
+    val availableUpdate: StateFlow<AppReleaseInfo?> = appUpdateCoordinator?.availableRelease
+        ?: MutableStateFlow<AppReleaseInfo?>(null).asStateFlow()
+    val lastUpdateCheckedEpochMs: StateFlow<Long> = appUpdateCoordinator?.lastCheckedEpochMs
+        ?: MutableStateFlow(0L).asStateFlow()
+    val installedVersionName: String = appUpdateCoordinator?.installedVersionName ?: BuildConfig.VERSION_NAME
+
     private val _isRefreshingRegistry = MutableStateFlow(false)
     val isRefreshingRegistry: StateFlow<Boolean> = _isRefreshingRegistry.asStateFlow()
 
@@ -57,6 +72,7 @@ class SettingsViewModel(private val repository: XRepository) : ViewModel() {
 
     init {
         viewModelScope.launch { repository.ensureEndpointRegistryReady() }
+        viewModelScope.launch { appUpdateCoordinator?.refreshStoredState() }
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { repository.preferencesRepository.setThemeMode(mode) }
@@ -143,10 +159,30 @@ class SettingsViewModel(private val repository: XRepository) : ViewModel() {
     fun switchAccount(userId: String) = viewModelScope.launch { repository.switchAccount(userId) }
     fun removeAccount(userId: String) = viewModelScope.launch { repository.removeAccount(userId) }
 
+    fun checkForAppUpdates() = viewModelScope.launch {
+        val coordinator = appUpdateCoordinator ?: return@launch
+        when (val result = coordinator.checkNowManual()) {
+            is AppUpdateStatus.UpdateAvailable -> {
+                _events.tryEmit("Update ${result.release.tagName} is available")
+            }
+            is AppUpdateStatus.UpToDate -> {
+                _events.tryEmit("You're on the latest version (v${result.checkedVersion})")
+            }
+            is AppUpdateStatus.Error -> {
+                _events.tryEmit(result.message)
+            }
+            else -> Unit
+        }
+    }
+
     companion object {
-        fun factory(repository: XRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(
+            repository: XRepository,
+            appUpdateCoordinator: AppUpdateCoordinator? = null,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(repository) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                SettingsViewModel(repository, appUpdateCoordinator) as T
         }
     }
 }

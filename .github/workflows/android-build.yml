@@ -48,35 +48,69 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Determine release version tag
+      - name: Determine release version tag & app version
         env:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          BASE_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          BASE_VER=$(grep -E 'defaultBaseVersion\s*=|versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           BASE_VER="${BASE_VER:-1.0}"
           TRIMMED_INPUT=$(echo "${INPUT_RELEASE_TAG:-}" | xargs)
 
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            echo "SHOULD_RELEASE=false" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
-            echo "ARTIFACT_VER=pr-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "SHOULD_RELEASE=true" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
-            echo "ARTIFACT_VER=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            SHOULD_RELEASE="false"
+            RELEASE_TAG=""
+            ARTIFACT_VER="pr-${GITHUB_RUN_NUMBER}"
+            APP_VERSION_NAME="${BASE_VER}-pr.${GITHUB_RUN_NUMBER}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* || "${GITHUB_REF}" == refs/tags/V* ]]; then
+            SHOULD_RELEASE="true"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            ARTIFACT_VER="${GITHUB_REF_NAME}"
+            APP_VERSION_NAME="${GITHUB_REF_NAME#[vV]}"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${TRIMMED_INPUT}" ]; then
-            echo "SHOULD_RELEASE=true" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=${TRIMMED_INPUT}" >> "$GITHUB_ENV"
-            echo "ARTIFACT_VER=${TRIMMED_INPUT}" >> "$GITHUB_ENV"
+            SHOULD_RELEASE="true"
+            RELEASE_TAG="${TRIMMED_INPUT}"
+            ARTIFACT_VER="${TRIMMED_INPUT}"
+            APP_VERSION_NAME="${TRIMMED_INPUT#[vV]}"
           else
             AUTO_TAG="v${BASE_VER}.${GITHUB_RUN_NUMBER}"
-            echo "SHOULD_RELEASE=true" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=${AUTO_TAG}" >> "$GITHUB_ENV"
-            echo "ARTIFACT_VER=${AUTO_TAG}" >> "$GITHUB_ENV"
+            SHOULD_RELEASE="true"
+            RELEASE_TAG="${AUTO_TAG}"
+            ARTIFACT_VER="${AUTO_TAG}"
+            APP_VERSION_NAME="${AUTO_TAG#[vV]}"
           fi
 
+          CORE_VER="${APP_VERSION_NAME%%[-+]*}"
+          IFS='.' read -r V_MAJOR V_MINOR V_PATCH _ <<< "${CORE_VER}"
+          if [[ "${V_MAJOR:-}" =~ ^[0-9]+$ ]]; then
+            V_MINOR="${V_MINOR:-0}"
+            V_PATCH="${V_PATCH:-0}"
+            [[ "${V_MINOR}" =~ ^[0-9]+$ ]] || V_MINOR=0
+            [[ "${V_PATCH}" =~ ^[0-9]+$ ]] || V_PATCH=0
+            APP_VERSION_CODE=$(( (10#${V_MAJOR} * 10000000) + (10#${V_MINOR} * 100000) + (10#${V_PATCH} * 100) ))
+            if [ "${APP_VERSION_CODE}" -le "${GITHUB_RUN_NUMBER}" ]; then
+              APP_VERSION_CODE="${GITHUB_RUN_NUMBER}"
+            fi
+          else
+            APP_VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          fi
+
+          echo "SHOULD_RELEASE=${SHOULD_RELEASE}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_VER=${ARTIFACT_VER}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+
+          {
+            echo "### App Version"
+            echo "- **versionName**: \`${APP_VERSION_NAME}\`"
+            echo "- **versionCode**: \`${APP_VERSION_CODE}\`"
+            if [ -n "${RELEASE_TAG}" ]; then
+              echo "- **Release Tag**: \`${RELEASE_TAG}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --stacktrace
+        run: gradle :app:testDebugUnitTest -PappVersionName="${APP_VERSION_NAME}" -PappVersionCode="${APP_VERSION_CODE}" --stacktrace
 
       - name: Resolve release signing keystore
         env:
@@ -119,10 +153,10 @@ jobs:
           fi
 
       - name: Build multi-ABI & universal Release APKs (R8)
-        run: gradle :app:assembleRelease -PenableAbiSplits=true --stacktrace
+        run: gradle :app:assembleRelease -PenableAbiSplits=true -PappVersionName="${APP_VERSION_NAME}" -PappVersionCode="${APP_VERSION_CODE}" --stacktrace
 
       - name: Build Release App Bundle (.aab) (R8)
-        run: gradle :app:bundleRelease --stacktrace
+        run: gradle :app:bundleRelease -PappVersionName="${APP_VERSION_NAME}" -PappVersionCode="${APP_VERSION_CODE}" --stacktrace
 
       - name: Package release artifacts and SHA-256 checksums
         run: |

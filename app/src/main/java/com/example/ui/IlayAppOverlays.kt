@@ -14,9 +14,11 @@ import com.example.data.local.AccountEntity
 import com.example.data.local.AppPreferences
 import com.example.data.local.DraftTweetEntity
 import com.example.data.remote.NitterVerificationRequest
+import com.example.domain.model.AppReleaseInfo
 import com.example.domain.model.MediaAttachment
 import com.example.domain.model.QuotedTweet
 import com.example.domain.model.Tweet
+import com.example.ui.components.AppUpdateLaunchDialog
 import com.example.ui.components.MediaLightboxDialog
 import com.example.ui.components.NitterChallengeDialog
 import com.example.ui.components.QuotePostDialog
@@ -87,6 +89,9 @@ internal fun IlayAppOverlays(
     onDismissLightbox: () -> Unit,
     pendingScreenshotRequest: ScreenshotCaptureRequest?,
     onDismissScreenshot: () -> Unit,
+    showUpdateDialog: Boolean = false,
+    availableUpdateRelease: AppReleaseInfo? = null,
+    onOpenUpdateDownload: (String) -> Unit = {},
 ) {
     val repo = container.repository
     val scope = rememberCoroutineScope()
@@ -188,4 +193,23 @@ internal fun IlayAppOverlays(
             }
         },
     )
+
+    if (showUpdateDialog && availableUpdateRelease != null) {
+        AppUpdateLaunchDialog(
+            release = availableUpdateRelease,
+            installedVersionName = container.appUpdateCoordinator.installedVersionName,
+            onUpdateClick = {
+                container.appUpdateCoordinator.dismissLaunchPromptForSession()
+                onOpenUpdateDownload(availableUpdateRelease.preferredDownloadUrl)
+            },
+            onLaterClick = {
+                container.appUpdateCoordinator.dismissLaunchPromptForSession()
+            },
+            onSkipVersionClick = {
+                scope.launch {
+                    container.appUpdateCoordinator.skipVersionFromPrompt(availableUpdateRelease.tagName)
+                }
+            },
+        )
+    }
 }

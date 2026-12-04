@@ -57,6 +57,7 @@ import com.example.data.remote.LocalImageQualityMode
 import com.example.domain.model.MediaAttachment
 import com.example.domain.model.Tweet
 import com.example.domain.model.XArticle
+import com.example.ui.components.AppUpdateBrowserLauncher
 import com.example.ui.components.FloatingNavItem
 import com.example.ui.components.IlayFloatingBottomBar
 import com.example.ui.components.IlayLinkRouter
@@ -103,12 +104,16 @@ fun IlayAppRoot(
     val exploreViewModel: ExploreViewModel = viewModel(factory = ExploreViewModel.factory(repo))
     val activityViewModel: ActivityViewModel = viewModel(factory = ActivityViewModel.factory(repo))
     val bookmarksViewModel: BookmarksViewModel = viewModel(factory = BookmarksViewModel.factory(repo))
-    val settingsViewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(repo))
+    val settingsViewModel: SettingsViewModel = viewModel(
+        factory = SettingsViewModel.factory(repo, container.appUpdateCoordinator),
+    )
 
     val preferences by feedViewModel.preferences.collectAsStateWithLifecycle()
     val activeAccount by feedViewModel.activeAccount.collectAsStateWithLifecycle()
     val allAccounts by feedViewModel.allAccounts.collectAsStateWithLifecycle()
     val activeVerificationRequest by container.nitterVerificationCoordinator.activeRequest.collectAsStateWithLifecycle()
+    val showUpdateDialog by container.appUpdateCoordinator.showLaunchPrompt.collectAsStateWithLifecycle()
+    val availableUpdateRelease by container.appUpdateCoordinator.availableRelease.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -142,6 +147,10 @@ fun IlayAppRoot(
         if (lightboxMedia != null) {
             inlineGifCoordinator.stop()
         }
+    }
+
+    LaunchedEffect(container.appUpdateCoordinator) {
+        container.appUpdateCoordinator.checkOnLaunchIfDue()
     }
 
     IlayRootSnackbarEffects(
@@ -264,6 +273,12 @@ fun IlayAppRoot(
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return
         openInAppDestination(IlayLinkRouter.resolveUrl(trimmed))
+    }
+
+    fun openUpdateDownloadInBrowser(rawUrl: String) {
+        if (!AppUpdateBrowserLauncher.openUrl(appContext, rawUrl)) {
+            rootScope.launch { snackbarHostState.showSnackbar(browserNoAppMsg) }
+        }
     }
 
     val pendingDeepLink by pendingDeepLinkFlow.collectAsStateWithLifecycle()
@@ -414,6 +429,7 @@ fun IlayAppRoot(
                                 onOpenAccountSwitcher = { showAccountSwitcher = true },
                                 onOpenAuthDialog = { showAuthDialog = true },
                                 onOpenExternalLink = ::openExternalLink,
+                                onOpenUpdateDownload = ::openUpdateDownloadInBrowser,
                                 modifier = Modifier.fillMaxSize(),
                             )
 
@@ -492,6 +508,9 @@ fun IlayAppRoot(
                     onDismissLightbox = { lightboxMedia = null },
                     pendingScreenshotRequest = pendingScreenshotRequest,
                     onDismissScreenshot = { pendingScreenshotRequest = null },
+                    showUpdateDialog = showUpdateDialog,
+                    availableUpdateRelease = availableUpdateRelease,
+                    onOpenUpdateDownload = ::openUpdateDownloadInBrowser,
                 )
             }
         }

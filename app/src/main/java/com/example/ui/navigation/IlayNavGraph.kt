@@ -76,6 +76,7 @@ internal fun IlayNavHost(
     onOpenAccountSwitcher: () -> Unit,
     onOpenAuthDialog: () -> Unit,
     onOpenExternalLink: (String) -> Unit,
+    onOpenUpdateDownload: (String) -> Unit = onOpenExternalLink,
     modifier: Modifier = Modifier,
 ) {
     NavHost(
@@ -390,6 +391,7 @@ internal fun IlayNavHost(
             val userModerations by settingsViewModel.userModerations.collectAsStateWithLifecycle()
             val affinities by settingsViewModel.affinities.collectAsStateWithLifecycle()
             val diagnostics by settingsViewModel.endpointDiagnostics.collectAsStateWithLifecycle()
+            val availableUpdate by settingsViewModel.availableUpdate.collectAsStateWithLifecycle()
             SettingsScreen(
                 preferences = preferences,
                 activeAccount = activeAccount,
@@ -405,6 +407,7 @@ internal fun IlayNavHost(
                     }
                 },
                 onOpenAccountSwitcher = onOpenAccountSwitcher,
+                availableUpdateTag = availableUpdate?.tagName,
             )
         }
 
@@ -426,6 +429,9 @@ internal fun IlayNavHost(
             val activeMirrorUrl by settingsViewModel.activeMirrorUrl.collectAsStateWithLifecycle()
             val cooldownMirrorCount by settingsViewModel.cooldownMirrorCount.collectAsStateWithLifecycle()
             val mirrorCookieCount by settingsViewModel.mirrorCookieCount.collectAsStateWithLifecycle()
+            val updateStatus by settingsViewModel.updateStatus.collectAsStateWithLifecycle()
+            val availableUpdate by settingsViewModel.availableUpdate.collectAsStateWithLifecycle()
+            val lastUpdateCheckedEpochMs by settingsViewModel.lastUpdateCheckedEpochMs.collectAsStateWithLifecycle()
             SettingsCategoryScreen(
                 category = category,
                 preferences = preferences,
@@ -466,6 +472,12 @@ internal fun IlayNavHost(
                 onSetAutoFallbackMirrors = settingsViewModel::setAutoFallbackNitterMirrors,
                 onVerifyActiveMirror = settingsViewModel::verifyActiveMirror,
                 onClearMirrorCookies = settingsViewModel::clearNitterCookies,
+                installedVersionName = settingsViewModel.installedVersionName,
+                updateStatus = updateStatus,
+                availableUpdate = availableUpdate,
+                lastUpdateCheckedEpochMs = lastUpdateCheckedEpochMs,
+                onCheckForUpdates = settingsViewModel::checkForAppUpdates,
+                onOpenUpdateDownloadUrl = onOpenUpdateDownload,
             )
         }
 

@@ -85,7 +85,16 @@ class PreferencesRepository(private val context: Context) {
         val ONBOARDING_HINTS_DISMISSED = booleanPreferencesKey("onboarding_hints_dismissed")
         val CACHED_TRENDS_JSON = stringPreferencesKey("cached_trends_json")
         val CACHED_TRENDS_TIMESTAMP_MS = longPreferencesKey("cached_trends_timestamp_ms")
+        val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
+        val SKIPPED_UPDATE_VERSION_TAG = stringPreferencesKey("skipped_update_version_tag")
+        val CACHED_UPDATE_RELEASE_JSON = stringPreferencesKey("cached_update_release_json")
     }
+
+    data class StoredUpdateState(
+        val lastCheckEpochMs: Long = 0L,
+        val skippedVersionTag: String = "",
+        val cachedReleaseJson: String? = null,
+    )
 
     val preferencesFlow: Flow<AppPreferences> = context.ilayPreferencesDataStore.data.map { prefs ->
         val rawTheme = prefs[Keys.THEME_MODE]
@@ -124,6 +133,42 @@ class PreferencesRepository(private val context: Context) {
             firstInstallEpochMs = prefs[Keys.FIRST_INSTALL_EPOCH_MS] ?: 0L,
             onboardingHintsDismissed = prefs[Keys.ONBOARDING_HINTS_DISMISSED] ?: false,
         )
+    }
+
+    suspend fun getUpdateState(): StoredUpdateState {
+        val prefs = context.ilayPreferencesDataStore.data.first()
+        return StoredUpdateState(
+            lastCheckEpochMs = prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] ?: 0L,
+            skippedVersionTag = prefs[Keys.SKIPPED_UPDATE_VERSION_TAG].orEmpty(),
+            cachedReleaseJson = prefs[Keys.CACHED_UPDATE_RELEASE_JSON]?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    suspend fun saveLastUpdateCheckEpochMs(epochMs: Long) {
+        context.ilayPreferencesDataStore.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] = epochMs
+        }
+    }
+
+    suspend fun saveSkippedUpdateVersionTag(tagName: String) {
+        context.ilayPreferencesDataStore.edit { prefs ->
+            val cleaned = tagName.trim()
+            if (cleaned.isNotEmpty()) {
+                prefs[Keys.SKIPPED_UPDATE_VERSION_TAG] = cleaned
+            } else {
+                prefs.remove(Keys.SKIPPED_UPDATE_VERSION_TAG)
+            }
+        }
+    }
+
+    suspend fun saveCachedUpdateReleaseJson(json: String?) {
+        context.ilayPreferencesDataStore.edit { prefs ->
+            if (!json.isNullOrBlank()) {
+                prefs[Keys.CACHED_UPDATE_RELEASE_JSON] = json
+            } else {
+                prefs.remove(Keys.CACHED_UPDATE_RELEASE_JSON)
+            }
+        }
     }
 
     suspend fun ensureFirstInstallRecorded() {
