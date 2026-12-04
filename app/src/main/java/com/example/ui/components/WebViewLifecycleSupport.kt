@@ -96,9 +96,7 @@ object WebViewLifecycleSupport {
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                offscreenPreRaster = false
-            }
+            offscreenPreRaster = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = false
             }

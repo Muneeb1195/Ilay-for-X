@@ -1161,122 +1161,42 @@ class XGraphqlClient(
         operationName: String,
         variables: JSONObject,
         account: AccountEntity,
-        txIdRefreshed: Boolean = false,
-        featurePatched: Boolean = false,
-        transientRetries: Int = 0,
         refererOverride: String? = null,
         useFastClient: Boolean = false,
         forceNetwork: Boolean = false,
-    ): Result<String> = withContext(Dispatchers.IO) {
-        rateLimitTracker.getBlockedUntilEpochMs(account.userId, operationName)?.let { resetAt ->
-            return@withContext Result.failure(XApiException.RateLimited(operationName, resetAt))
-        }
-
-        val resolved = registry.resolve(operationName)
-        val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
-        val urlBuilder = "https://x.com$path".toHttpUrl().newBuilder()
-            .addQueryParameter("variables", variables.toString())
-            .addQueryParameter("features", resolved.featuresJson)
-        XEndpointRegistry.fieldTogglesFor(operationName)?.let { toggles ->
-            urlBuilder.addQueryParameter("fieldToggles", toggles)
-        }
-        val httpUrl = urlBuilder.build()
-
-        val txId = txIdProvider.generate("GET", path)
-        val reqBuilder = buildBaseRequest(httpUrl.toString(), account, txId, refererOverride).get()
-        if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
-        val req = reqBuilder.build()
-        val activeClient = if (useFastClient) fastClient else okHttpClient
-
-        val responseTriple = runSuspendCatching {
-            activeClient.newCall(req).awaitUse { resp ->
-                Triple(resp.code, resp.body.string(), resp.headers)
-            }
-        }
-        val (code, body, headers) = responseTriple.getOrElse { return@withContext Result.failure(it) }
-        rateLimitTracker.recordResponseHeaders(account.userId, operationName, headers)
-
-        val classified = XErrorClassifier.classifyResponse(
-            operationName = operationName,
-            httpCode = code,
-            body = body,
-            headers = headers,
-            requireUsableData = true,
-        ) ?: return@withContext Result.success(body)
-
-        when (classified) {
-            is XApiException.RateLimited -> {
-                rateLimitTracker.markExhausted(account.userId, operationName, classified.resetAtEpochMs)
-                Result.failure(classified)
-            }
-
-            is XApiException.AuthOrChallengeError -> Result.failure(classified)
-
-            is XApiException.MissingFeatureFlags -> {
-                if (!featurePatched && classified.missingFlags.isNotEmpty() &&
-                    registry.patchMissingFeatures(operationName, classified.missingFlags)
-                ) {
-                    executeGraphqlGet(
-                        operationName = operationName,
-                        variables = variables,
-                        account = account,
-                        txIdRefreshed = txIdRefreshed,
-                        featurePatched = true,
-                        transientRetries = transientRetries,
-                        refererOverride = refererOverride,
-                        useFastClient = useFastClient,
-                        forceNetwork = forceNetwork,
-                    )
-                } else {
-                    registry.scheduleBackgroundRefresh()
-                    Result.failure(classified)
-                }
-            }
-
-            is XApiException.TransientServerError -> {
-                if (transientRetries < 1) {
-                    delay(450L)
-                    executeGraphqlGet(
-                        operationName = operationName,
-                        variables = variables,
-                        account = account,
-                        txIdRefreshed = txIdRefreshed,
-                        featurePatched = featurePatched,
-                        transientRetries = transientRetries + 1,
-                        refererOverride = refererOverride,
-                        useFastClient = useFastClient,
-                        forceNetwork = forceNetwork,
-                    )
-                } else {
-                    Result.failure(classified)
-                }
-            }
-
-            is XApiException.NotFoundOrInvalidTxId -> {
-                if (!txIdRefreshed && txIdProvider.forceRefresh(timeoutMs = 2_500L)) {
-                    executeGraphqlGet(
-                        operationName = operationName,
-                        variables = variables,
-                        account = account,
-                        txIdRefreshed = true,
-                        featurePatched = featurePatched,
-                        transientRetries = transientRetries,
-                        refererOverride = refererOverride,
-                        useFastClient = useFastClient,
-                        forceNetwork = forceNetwork,
-                    )
-                } else {
-                    // Persistent 404 after fresh txid: trigger out-of-band background hash sync, never block UI
-                    registry.scheduleBackgroundRefresh()
-                    Result.failure(classified)
-                }
-            }
-
-            is XApiException.GraphqlError -> Result.failure(classified)
-        }
-    }
+    ): Result<String> = executeGraphql(
+        isPost = false,
+        operationName = operationName,
+        variables = variables,
+        account = account,
+        refererOverride = refererOverride,
+        validateData = true,
+        useFastClient = useFastClient,
+        forceNetwork = forceNetwork,
+    )
 
     private suspend fun executeGraphqlPost(
+        operationName: String,
+        variables: JSONObject,
+        account: AccountEntity,
+        txIdRefreshed: Boolean = false,
+        refererOverride: String? = null,
+        validateData: Boolean = false,
+        useFastClient: Boolean = false,
+    ): Result<String> = executeGraphql(
+        isPost = true,
+        operationName = operationName,
+        variables = variables,
+        account = account,
+        txIdRefreshed = txIdRefreshed,
+        refererOverride = refererOverride,
+        validateData = validateData,
+        useFastClient = useFastClient,
+        forceNetwork = false,
+    )
+
+    private suspend fun executeGraphql(
+        isPost: Boolean,
         operationName: String,
         variables: JSONObject,
         account: AccountEntity,
@@ -1286,6 +1206,7 @@ class XGraphqlClient(
         refererOverride: String? = null,
         validateData: Boolean = false,
         useFastClient: Boolean = false,
+        forceNetwork: Boolean = false,
     ): Result<String> = withContext(Dispatchers.IO) {
         rateLimitTracker.getBlockedUntilEpochMs(account.userId, operationName)?.let { resetAt ->
             return@withContext Result.failure(XApiException.RateLimited(operationName, resetAt))
@@ -1293,19 +1214,31 @@ class XGraphqlClient(
 
         val resolved = registry.resolve(operationName)
         val path = "/i/api/graphql/${resolved.queryId}/${resolved.operationName}"
-        val url = "https://x.com$path"
-        val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
-        val payload = JSONObject()
-            .put("variables", variables)
-            .put("features", featuresObj)
-            .put("queryId", resolved.queryId)
+        val method = if (isPost) "POST" else "GET"
+        val txId = txIdProvider.generate(method, path)
 
-        val txId = txIdProvider.generate("POST", path)
-        val req = buildBaseRequest(url, account, txId, refererOverride)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
+        val req = if (isPost) {
+            val featuresObj = runCatching { JSONObject(resolved.featuresJson) }.getOrElse { JSONObject() }
+            val payload = JSONObject()
+                .put("variables", variables)
+                .put("features", featuresObj)
+                .put("queryId", resolved.queryId)
+            buildBaseRequest("https://x.com$path", account, txId, refererOverride)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        } else {
+            val urlBuilder = "https://x.com$path".toHttpUrl().newBuilder()
+                .addQueryParameter("variables", variables.toString())
+                .addQueryParameter("features", resolved.featuresJson)
+            XEndpointRegistry.fieldTogglesFor(operationName)?.let { toggles ->
+                urlBuilder.addQueryParameter("fieldToggles", toggles)
+            }
+            val reqBuilder = buildBaseRequest(urlBuilder.build().toString(), account, txId, refererOverride).get()
+            if (forceNetwork) reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+            reqBuilder.build()
+        }
+
         val activeClient = if (useFastClient) fastClient else okHttpClient
-
         val responseTriple = runSuspendCatching {
             activeClient.newCall(req).awaitUse { resp ->
                 Triple(resp.code, resp.body.string(), resp.headers)
@@ -1334,7 +1267,8 @@ class XGraphqlClient(
                 if (!featurePatched && classified.missingFlags.isNotEmpty() &&
                     registry.patchMissingFeatures(operationName, classified.missingFlags)
                 ) {
-                    executeGraphqlPost(
+                    executeGraphql(
+                        isPost = isPost,
                         operationName = operationName,
                         variables = variables,
                         account = account,
@@ -1344,6 +1278,7 @@ class XGraphqlClient(
                         refererOverride = refererOverride,
                         validateData = validateData,
                         useFastClient = useFastClient,
+                        forceNetwork = forceNetwork,
                     )
                 } else {
                     registry.scheduleBackgroundRefresh()
@@ -1354,7 +1289,8 @@ class XGraphqlClient(
             is XApiException.TransientServerError -> {
                 if (transientRetries < 1) {
                     delay(450L)
-                    executeGraphqlPost(
+                    executeGraphql(
+                        isPost = isPost,
                         operationName = operationName,
                         variables = variables,
                         account = account,
@@ -1364,6 +1300,7 @@ class XGraphqlClient(
                         refererOverride = refererOverride,
                         validateData = validateData,
                         useFastClient = useFastClient,
+                        forceNetwork = forceNetwork,
                     )
                 } else {
                     Result.failure(classified)
@@ -1372,7 +1309,8 @@ class XGraphqlClient(
 
             is XApiException.NotFoundOrInvalidTxId -> {
                 if (!txIdRefreshed && txIdProvider.forceRefresh(timeoutMs = 2_500L)) {
-                    executeGraphqlPost(
+                    executeGraphql(
+                        isPost = isPost,
                         operationName = operationName,
                         variables = variables,
                         account = account,
@@ -1382,8 +1320,10 @@ class XGraphqlClient(
                         refererOverride = refererOverride,
                         validateData = validateData,
                         useFastClient = useFastClient,
+                        forceNetwork = forceNetwork,
                     )
                 } else {
+                    // Persistent 404 after fresh txid: trigger out-of-band background hash sync, never block UI
                     registry.scheduleBackgroundRefresh()
                     Result.failure(classified)
                 }

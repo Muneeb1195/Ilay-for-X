@@ -153,30 +153,15 @@ class FeedViewModel(
             repository.pollUpdates.collect { update ->
                 pendingBackgroundPage = pendingBackgroundPage?.let { page ->
                     page.copy(
-                        tweets = page.tweets.map { item ->
-                            when {
-                                item.id == update.tweetId -> item.copy(poll = update.poll)
-                                item.quotedTweet?.id == update.tweetId -> item.copy(
-                                    quotedTweet = item.quotedTweet.copy(poll = update.poll)
-                                )
-                                else -> item
-                            }
-                        }
+                        tweets = page.tweets.map { it.withUpdatedPoll(update.tweetId, update.poll) }
                     )
                 }
                 _uiState.update { cur ->
-                    val changed = cur.tweets.any { it.id == update.tweetId || it.quotedTweet?.id == update.tweetId }
-                    if (!changed) cur else cur.copy(
-                        tweets = cur.tweets.map { item ->
-                            when {
-                                item.id == update.tweetId -> item.copy(poll = update.poll)
-                                item.quotedTweet?.id == update.tweetId -> item.copy(
-                                    quotedTweet = item.quotedTweet.copy(poll = update.poll)
-                                )
-                                else -> item
-                            }
-                        }
-                    )
+                    if (cur.tweets.none { it.matchesTweetOrQuote(update.tweetId) }) {
+                        cur
+                    } else {
+                        cur.copy(tweets = cur.tweets.map { it.withUpdatedPoll(update.tweetId, update.poll) })
+                    }
                 }
             }
         }

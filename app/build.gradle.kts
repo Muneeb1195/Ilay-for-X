@@ -1,12 +1,8 @@
-// Unused: Firebase / Google Services is not used in Ilay for X
-// import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
-  // alias(libs.plugins.google.services)
 }
 
 android {
@@ -90,8 +86,6 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-// googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
-
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
@@ -99,8 +93,6 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  // Unused: no @Preview composables in app/src
-  // implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.browser)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
@@ -127,14 +119,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
-  // Unused: instrumented Android tests are not used; local JVM/Robolectric tests are configured above
-  // androidTestImplementation(platform(libs.androidx.compose.bom))
-  // androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-  // androidTestImplementation(libs.androidx.espresso.core)
-  // androidTestImplementation(libs.androidx.junit)
-  // androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
-  // debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }

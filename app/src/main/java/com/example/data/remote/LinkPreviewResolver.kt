@@ -1,10 +1,8 @@
 package com.example.data.remote
 
 import com.example.domain.model.LinkPreview
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URI
@@ -42,28 +40,26 @@ class LinkPreviewResolver(
         cache.get(initial.url)?.let { return it }
 
         return coalescer.coalesce(initial.url) {
-            val resolved = withContext(Dispatchers.IO) {
-                concurrencyLimiter.withPermit {
-                    fetchPreview(initial)
-                }
+            val resolved = concurrencyLimiter.withPermit {
+                fetchPreview(initial)
             }
             cache.put(initial.url, resolved)
             resolved
         }
     }
 
-    private fun fetchPreview(initial: LinkPreview): LinkPreview = runCatching {
+    private suspend fun fetchPreview(initial: LinkPreview): LinkPreview = runSuspendCatching {
         val req = Request.Builder()
             .url(initial.url)
             .header("User-Agent", XEndpointRegistry.WEB_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
             .header("Range", "bytes=0-32768")
             .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) return@runCatching initial
+        client.newCall(req).awaitUse { resp ->
+            if (!resp.isSuccessful && resp.code != 206) return@awaitUse initial
             val contentType = resp.header("Content-Type").orEmpty()
             if (contentType.isNotBlank() && !contentType.contains("html", ignoreCase = true)) {
-                return@runCatching initial
+                return@awaitUse initial
             }
             val finalUrl = resp.request.url.toString()
             val rawBytes = resp.body.byteStream().use { stream ->
@@ -76,7 +72,7 @@ class LinkPreviewResolver(
                 }
                 String(buffer, 0, total, Charsets.UTF_8)
             }
-            if (rawBytes.isBlank()) return@runCatching initial
+            if (rawBytes.isBlank()) return@awaitUse initial
 
             val metaMap = parseMetaTags(rawBytes)
             val ogTitle = metaMap["og:title"]

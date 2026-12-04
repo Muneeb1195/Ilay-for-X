@@ -67,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -730,11 +732,13 @@ private fun SuppressedNsfwCreatorCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val unflagCd = stringResource(R.string.cd_inspector_unflag_creator)
             OutlinedButton(
                 onClick = onUnflag,
                 shape = CircleShape,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
+                    .semantics { contentDescription = unflagCd }
                     .testTag("unflag_nsfw_creator_${creator.handleLower}"),
             ) {
                 Text(

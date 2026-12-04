@@ -54,7 +54,6 @@
     <string name="screenshot_saved_opening_share">Screenshot saved · Opening share menu</string>
     <string name="screenshot_saved_gallery_only">Screenshot saved to Gallery</string>
     <string name="screenshot_parent_unavailable">Replying to @%1$s · Original post unavailable</string>
-    <string name="screenshot_open_editor_chooser">Edit post screenshot</string>
     <string name="screenshot_share_image_chooser">Share post image</string>
     <string name="cd_profile_website_link">Open profile website link</string>
     <string name="cd_profile_search">Search posts on this profile</string>

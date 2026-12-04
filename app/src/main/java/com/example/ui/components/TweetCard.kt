@@ -1617,9 +1617,6 @@ private fun MediaTile(
     val tileContext = LocalContext.current
     val imageQualityMode = LocalImageQualityMode.current
     val inlineGifCoordinator = LocalInlineGifCoordinator.current
-    val networkTier = remember(tileContext, imageQualityMode) {
-        AdaptiveImageQualitySelector.detectNetworkTier(tileContext)
-    }
     val mediaUrl = item.thumbnailUrl.ifBlank { item.url }
     val mediaRequest = remember(mediaUrl, tileContext, imageQualityMode) {
         IlayImageCache.cardMediaRequest(
@@ -1631,12 +1628,14 @@ private fun MediaTile(
     }
     val (gifStreamUrl, _) = remember(
         item.id,
+        item.type,
         item.videoUrl,
         item.dataSaverVideoUrl,
+        tileContext,
         imageQualityMode,
-        networkTier,
     ) {
         if (item.type == MediaType.GIF && !item.videoUrl.isNullOrBlank()) {
+            val networkTier = AdaptiveImageQualitySelector.detectNetworkTier(tileContext)
             AdaptiveImageQualitySelector.selectVideoUrl(
                 media = item,
                 mode = imageQualityMode,

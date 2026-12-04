@@ -231,6 +231,15 @@ data class Tweet(
 ) {
     val isQuotePost: Boolean
         get() = quotedTweet != null || !quotedTweetId.isNullOrBlank()
+
+    fun matchesTweetOrQuote(targetTweetId: String): Boolean =
+        id == targetTweetId || quotedTweet?.id == targetTweetId
+
+    fun withUpdatedPoll(targetTweetId: String, updatedPoll: Poll): Tweet = when {
+        id == targetTweetId -> copy(poll = updatedPoll)
+        quotedTweet?.id == targetTweetId -> copy(quotedTweet = quotedTweet.copy(poll = updatedPoll))
+        else -> this
+    }
 }
 
 enum class FeedType(val label: String) {

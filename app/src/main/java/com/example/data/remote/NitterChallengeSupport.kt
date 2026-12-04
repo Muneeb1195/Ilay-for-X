@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import android.os.Process
 import android.webkit.CookieManager
+import androidx.core.content.edit
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -843,10 +844,10 @@ class NitterCookieStore(
 
     private fun persistLocked() {
         _totalCookieCount.value = cookiesByKey.size
-        val editor = prefs?.edit() ?: return
+        val prefsRef = prefs ?: return
         val arr = JSONArray()
         cookiesByKey.values.forEach { arr.put(it.toJson()) }
-        editor.putString(KEY_COOKIES_JSON, arr.toString()).apply()
+        prefsRef.edit { putString(KEY_COOKIES_JSON, arr.toString()) }
     }
 
     companion object {

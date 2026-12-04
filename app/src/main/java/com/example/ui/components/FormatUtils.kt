@@ -4,12 +4,9 @@ import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -224,47 +221,6 @@ object FormatUtils {
             addStringAnnotation(
                 tag = span.kind.name,
                 annotation = span.rawToken,
-                start = span.start,
-                end = span.endExclusive,
-            )
-        }
-    }
-
-    /**
-     * Builds an interactive [AnnotatedString] where `@mentions`, `#hashtags`, and URLs use
-     * Material 3 / Compose [LinkAnnotation.Clickable] spans so tapping an entity routes directly
-     * without intercepting taps on surrounding plain text.
-     */
-    fun buildInteractiveEntityText(
-        text: String,
-        accentColor: Color,
-        onMentionClick: (String) -> Unit,
-        onHashtagClick: (String) -> Unit,
-        onUrlClick: (String) -> Unit,
-    ): AnnotatedString = buildAnnotatedString {
-        append(text)
-        val linkStyles = TextLinkStyles(
-            style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-            pressedStyle = SpanStyle(
-                color = accentColor,
-                fontWeight = FontWeight.SemiBold,
-                textDecoration = TextDecoration.Underline,
-            ),
-        )
-        extractTextEntities(text).forEach { span ->
-            val linkAnnotation = LinkAnnotation.Clickable(
-                tag = "${span.kind.name}:${span.value}",
-                styles = linkStyles,
-                linkInteractionListener = {
-                    when (span.kind) {
-                        EntityKind.MENTION -> onMentionClick(span.value)
-                        EntityKind.HASHTAG -> onHashtagClick(span.value)
-                        EntityKind.URL -> onUrlClick(span.value)
-                    }
-                },
-            )
-            addLink(
-                clickable = linkAnnotation,
                 start = span.start,
                 end = span.endExclusive,
             )

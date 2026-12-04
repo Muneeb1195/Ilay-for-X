@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,7 +15,6 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.example.data.remote.NetworkTier
@@ -95,33 +93,6 @@ class UiPolishAndScreenshotTest {
             ),
             urls.map { it.value },
         )
-    }
-
-    @Test
-    fun buildInteractiveEntityText_attachesClickableLinksAndInvokesCallbacks() {
-        var clickedMention: String? = null
-        var clickedHashtag: String? = null
-        var clickedUrl: String? = null
-
-        val annotated = FormatUtils.buildInteractiveEntityText(
-            text = "Built by @ilay_dev for #AndroidDev -> github.com/ilay",
-            accentColor = Color.Blue,
-            onMentionClick = { clickedMention = it },
-            onHashtagClick = { clickedHashtag = it },
-            onUrlClick = { clickedUrl = it },
-        )
-
-        val linkRanges = annotated.getLinkAnnotations(0, annotated.length)
-        assertEquals(3, linkRanges.size)
-
-        linkRanges.forEach { range ->
-            val clickable = range.item as LinkAnnotation.Clickable
-            clickable.linkInteractionListener?.onClick(clickable)
-        }
-
-        assertEquals("ilay_dev", clickedMention)
-        assertEquals("#AndroidDev", clickedHashtag)
-        assertEquals("https://github.com/ilay", clickedUrl)
     }
 
     @Test

@@ -1,9 +1,5 @@
 package com.example.ui.components
 
-import android.annotation.SuppressLint
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -47,10 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,10 +56,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.remote.NitterCookieStore
 import com.example.data.remote.NitterMirrorCoordinator
@@ -81,7 +70,6 @@ import org.json.JSONObject
  * Uses [XEndpointRegistry.WEB_USER_AGENT] identically to [com.example.data.remote.PublicFallbackClient]
  * so clearance cookies (`cf_clearance`, `techaro.lol-anubis-auth`, etc.) transfer cleanly.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun NitterChallengeDialog(
     request: NitterVerificationRequest,
@@ -93,7 +81,6 @@ fun NitterChallengeDialog(
     BackHandler(onBack = onDismiss)
 
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val toolbarArgb = MaterialTheme.colorScheme.surface.toArgb()
     val statusPrompt = stringResource(R.string.nitter_verify_status_prompt, request.host)
     val statusReady = stringResource(R.string.nitter_verify_status_ready, request.host)
@@ -102,7 +89,6 @@ fun NitterChallengeDialog(
     val isCompatibilityEnvironment = remember { WebViewLifecycleSupport.shouldPreferSoftwareWebViewLayer() }
     var hasLaunchedWebView by remember(request.mirrorBaseUrl) { mutableStateOf(!isCompatibilityEnvironment) }
     var manualCookieInput by remember(request.mirrorBaseUrl) { mutableStateOf("") }
-    var isWebLoading by remember(request.mirrorBaseUrl) { mutableStateOf(!isCompatibilityEnvironment) }
     var statusText by remember(request.mirrorBaseUrl) {
         mutableStateOf(
             if (isCompatibilityEnvironment) {
@@ -115,23 +101,11 @@ fun NitterChallengeDialog(
     var currentPageUrl by remember(request.mirrorBaseUrl) { mutableStateOf(request.targetUrl) }
     var completedOnce by remember(request.mirrorBaseUrl) { mutableStateOf(false) }
 
-    var webViewGeneration by remember(request.mirrorBaseUrl) { mutableIntStateOf(0) }
-    var crashCount by remember(request.mirrorBaseUrl) { mutableIntStateOf(0) }
-    var useSoftwareLayer by remember(request.mirrorBaseUrl) { mutableStateOf(isCompatibilityEnvironment) }
-    var hasExceededCrashLimit by remember(request.mirrorBaseUrl) { mutableStateOf(false) }
-    var pendingRecoveryOnResume by remember(request.mirrorBaseUrl) { mutableStateOf(false) }
-
-    DisposableEffect(lifecycleOwner, request.mirrorBaseUrl) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && pendingRecoveryOnResume) {
-                pendingRecoveryOnResume = false
-                isWebLoading = true
-                webViewGeneration++
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val webState = rememberManagedWebViewState(
+        resetKey = request.mirrorBaseUrl,
+        initialLoading = !isCompatibilityEnvironment,
+        isCompatibilityEnvironment = isCompatibilityEnvironment,
+    )
 
     fun syncAndCompleteIfCleared(
         urlHint: String?,
@@ -245,7 +219,7 @@ fun NitterChallengeDialog(
                 }
             }
 
-            if (hasLaunchedWebView && isWebLoading && !hasExceededCrashLimit) {
+            if (hasLaunchedWebView && webState.isWebLoading && !webState.hasExceededCrashLimit) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
@@ -326,7 +300,7 @@ fun NitterChallengeDialog(
                         }
                         FilledTonalButton(
                             onClick = {
-                                isWebLoading = true
+                                webState.beginLoading()
                                 statusText = statusPrompt
                                 hasLaunchedWebView = true
                             },
@@ -381,7 +355,7 @@ fun NitterChallengeDialog(
                             Text("Apply Cookie & Retry")
                         }
                     }
-                } else if (hasExceededCrashLimit) {
+                } else if (webState.hasExceededCrashLimit) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -401,12 +375,8 @@ fun NitterChallengeDialog(
                         )
                         Button(
                             onClick = {
-                                crashCount = 0
-                                useSoftwareLayer = true
-                                hasExceededCrashLimit = false
-                                isWebLoading = true
                                 statusText = statusPrompt
-                                webViewGeneration++
+                                webState.reloadFromCrashLimit()
                             },
                             shape = CircleShape,
                             modifier = Modifier
@@ -419,137 +389,95 @@ fun NitterChallengeDialog(
                         }
                     }
                 } else {
-                    key(request.mirrorBaseUrl, webViewGeneration) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                    )
-                                    isFocusable = true
-                                    isFocusableInTouchMode = true
-                                    WebViewLifecycleSupport.configureStability(
-                                        webView = this,
-                                        useSoftwareLayer = useSoftwareLayer,
-                                    )
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.useWideViewPort = true
-                                    settings.loadWithOverviewMode = true
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
-                                    settings.setSupportMultipleWindows(false)
-                                    settings.userAgentString = XEndpointRegistry.WEB_USER_AGENT
-
-                                    val cm = CookieManager.getInstance()
-                                    cm.setAcceptCookie(true)
-                                    cm.setAcceptThirdPartyCookies(this, true)
-                                    cookieStore.exportToWebViewCookieManager(request.mirrorBaseUrl)
-
-                                    webChromeClient = WebChromeClient()
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView?,
-                                            req: WebResourceRequest?,
-                                        ): Boolean {
-                                            req?.url?.toString()?.let { nextUrl ->
-                                                currentPageUrl = nextUrl
-                                                cookieStore.importFromWebViewCookieManager(nextUrl)
-                                            }
-                                            return false
-                                        }
-
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            if (WebViewLifecycleSupport.isWebViewDestroyed(view)) return
-                                            isWebLoading = false
-                                            if (!url.isNullOrBlank()) {
-                                                currentPageUrl = url
-                                            }
-                                            cookieStore.importFromWebViewCookieManager(url ?: request.targetUrl)
-                                            cookieStore.importFromWebViewCookieManager(request.mirrorBaseUrl)
-
-                                            view?.evaluateJavascript(
-                                                """
-                                                (function() {
-                                                  try {
-                                                    var hasNitter = !!document.querySelector('.timeline-item, .profile-card, .main-tweet');
-                                                    return JSON.stringify({ nitter: hasNitter });
-                                                  } catch (e) {
-                                                    return '{"nitter":false}';
-                                                  }
-                                                })();
-                                                """.trimIndent()
-                                            ) { rawResult ->
-                                                if (WebViewLifecycleSupport.isWebViewDestroyed(view) || completedOnce) {
-                                                    return@evaluateJavascript
-                                                }
-                                                val cleaned = rawResult?.trim()
-                                                    ?.removeSurrounding("\"")
-                                                    ?.replace("\\\"", "\"")
-                                                    .orEmpty()
-                                                val hasNitter = runCatching {
-                                                    JSONObject(cleaned).optBoolean("nitter", false)
-                                                }.getOrDefault(false)
-                                                if (hasNitter) {
-                                                    syncAndCompleteIfCleared(
-                                                        urlHint = url,
-                                                        forceUserDone = true,
-                                                        domIndicatesNitter = true,
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        override fun onReceivedError(
-                                            view: WebView?,
-                                            req: WebResourceRequest?,
-                                            error: WebResourceError?,
-                                        ) {
-                                            if (req?.isForMainFrame == true) {
-                                                isWebLoading = false
-                                                statusText = "Could not load ${request.host} (${error?.description ?: "network error"})."
-                                            }
-                                        }
-
-                                        override fun onRenderProcessGone(
-                                            view: WebView?,
-                                            detail: android.webkit.RenderProcessGoneDetail?,
-                                        ): Boolean {
-                                            isWebLoading = false
-                                            WebViewLifecycleSupport.destroyWebViewSafely(view)
-                                            val wasSoftware = useSoftwareLayer
-                                            useSoftwareLayer = true
-                                            val nextCrashes = crashCount + 1
-                                            crashCount = nextCrashes
-                                            if (!wasSoftware && nextCrashes == 1) {
-                                                statusText = "Browser renderer restarted — reloading in compatibility mode…"
-                                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                                                    isWebLoading = true
-                                                    webViewGeneration++
-                                                } else {
-                                                    pendingRecoveryOnResume = true
-                                                }
-                                            } else {
-                                                hasExceededCrashLimit = true
-                                                statusText = "Browser renderer stopped on this page. Tap Reload Browser to try again."
-                                            }
-                                            return true
-                                        }
+                    ManagedWebView(
+                        state = webState,
+                        initialUrl = request.targetUrl,
+                        resetKey = request.mirrorBaseUrl,
+                        modifier = Modifier.fillMaxSize(),
+                        onConfigure = { _, _ ->
+                            cookieStore.exportToWebViewCookieManager(request.mirrorBaseUrl)
+                        },
+                        webViewClientFactory = { lifecycleOwner ->
+                            object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    req: WebResourceRequest?,
+                                ): Boolean {
+                                    req?.url?.toString()?.let { nextUrl ->
+                                        currentPageUrl = nextUrl
+                                        cookieStore.importFromWebViewCookieManager(nextUrl)
                                     }
+                                    return false
+                                }
 
-                                    post {
-                                        if (!WebViewLifecycleSupport.isWebViewDestroyed(this)) {
-                                            loadUrl(request.targetUrl)
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (WebViewLifecycleSupport.isWebViewDestroyed(view)) return
+                                    webState.isWebLoading = false
+                                    if (!url.isNullOrBlank()) {
+                                        currentPageUrl = url
+                                    }
+                                    cookieStore.importFromWebViewCookieManager(url ?: request.targetUrl)
+                                    cookieStore.importFromWebViewCookieManager(request.mirrorBaseUrl)
+
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function() {
+                                          try {
+                                            var hasNitter = !!document.querySelector('.timeline-item, .profile-card, .main-tweet');
+                                            return JSON.stringify({ nitter: hasNitter });
+                                          } catch (e) {
+                                            return '{"nitter":false}';
+                                          }
+                                        })();
+                                        """.trimIndent()
+                                    ) { rawResult ->
+                                        if (WebViewLifecycleSupport.isWebViewDestroyed(view) || completedOnce) {
+                                            return@evaluateJavascript
+                                        }
+                                        val cleaned = rawResult?.trim()
+                                            ?.removeSurrounding("\"")
+                                            ?.replace("\\\"", "\"")
+                                            .orEmpty()
+                                        val hasNitter = runCatching {
+                                            JSONObject(cleaned).optBoolean("nitter", false)
+                                        }.getOrDefault(false)
+                                        if (hasNitter) {
+                                            syncAndCompleteIfCleared(
+                                                urlHint = url,
+                                                forceUserDone = true,
+                                                domIndicatesNitter = true,
+                                            )
                                         }
                                     }
                                 }
-                            },
-                            onRelease = { view ->
-                                WebViewLifecycleSupport.destroyWebViewSafely(view)
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    req: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    if (req?.isForMainFrame == true) {
+                                        webState.isWebLoading = false
+                                        statusText = "Could not load ${request.host} (${error?.description ?: "network error"})."
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: android.webkit.RenderProcessGoneDetail?,
+                                ): Boolean = webState.handleRenderProcessGone(
+                                    view = view,
+                                    lifecycleOwner = lifecycleOwner,
+                                    onAutoRecoverStatus = {
+                                        statusText = "Browser renderer restarted — reloading in compatibility mode…"
+                                    },
+                                    onCrashLimitStatus = {
+                                        statusText = "Browser renderer stopped on this page. Tap Reload Browser to try again."
+                                    },
+                                )
+                            }
+                        },
+                    )
                 }
             }
         }
