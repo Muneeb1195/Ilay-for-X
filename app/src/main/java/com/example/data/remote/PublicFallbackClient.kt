@@ -66,6 +66,11 @@ class PublicFallbackClient(
         .build()
 
     private val hostChallengeMutexes = ConcurrentHashMap<String, Mutex>()
+    private val directoryRefreshMutex = Mutex()
+    @Volatile
+    private var lastDirectorySuccessMs: Long = 0L
+    @Volatile
+    private var lastDirectoryAttemptMs: Long = 0L
 
     private val handleTimelineCache = BoundedTtlCache<String, List<Tweet>>(
         maxEntries = 48,
@@ -429,6 +434,83 @@ class PublicFallbackClient(
     }
 
     /**
+     * Fetches live public Nitter instance health data from `status.d420.de` (and falls back to
+     * `libredirect/instances` when fewer than 2 high-uptime mirrors are reported), updating
+     * [mirrorCoordinator] with 95%+ uptime verified mirrors. Uses [fxClient] so Nitter clearance
+     * cookies are never sent to third-party directory hosts.
+     */
+    suspend fun refreshMirrorDirectoryIfNeeded(force: Boolean = false): Int {
+        val preCheckNow = System.currentTimeMillis()
+        if (!force && shouldSkipDirectoryRefresh(preCheckNow)) {
+            return mirrorCoordinator.discoveredMirrorCount.value
+        }
+
+        return directoryRefreshMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (!force && shouldSkipDirectoryRefresh(now)) {
+                return@withLock mirrorCoordinator.discoveredMirrorCount.value
+            }
+            lastDirectoryAttemptMs = now
+
+            val statusEntries = runSuspendCatching {
+                fetchDirectoryJson(NitterInstanceDirectoryParser.STATUS_D420_API_URL)
+            }.getOrNull()?.let { json ->
+                NitterInstanceDirectoryParser.parseStatusD420Json(json)
+            }.orEmpty()
+
+            val highUptimeCount = statusEntries.count {
+                it.uptimePercent >= NitterInstanceDirectoryParser.HIGH_UPTIME_THRESHOLD_PERCENT
+            }
+            val combined = if (highUptimeCount < 2) {
+                val libRedirectEntries = runSuspendCatching {
+                    fetchDirectoryJson(NitterInstanceDirectoryParser.LIBREDIRECT_INSTANCES_URL)
+                }.getOrNull()?.let { json ->
+                    NitterInstanceDirectoryParser.parseLibRedirectJson(json)
+                }.orEmpty()
+                statusEntries + libRedirectEntries
+            } else {
+                statusEntries
+            }
+
+            val ranked = NitterInstanceDirectoryParser.dedupeAndRank(combined)
+            if (ranked.isNotEmpty()) {
+                mirrorCoordinator.updateDiscoveredMirrors(ranked)
+                lastDirectorySuccessMs = System.currentTimeMillis()
+                ranked.size
+            } else {
+                mirrorCoordinator.discoveredMirrorCount.value
+            }
+        }
+    }
+
+    private fun shouldSkipDirectoryRefresh(nowMs: Long): Boolean {
+        if (lastDirectorySuccessMs > 0L &&
+            nowMs - lastDirectorySuccessMs < DIRECTORY_REFRESH_TTL_MS &&
+            mirrorCoordinator.discoveredMirrorCount.value > 0
+        ) {
+            return true
+        }
+        if (lastDirectoryAttemptMs > 0L &&
+            nowMs - lastDirectoryAttemptMs < DIRECTORY_FAILURE_BACKOFF_MS
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private suspend fun fetchDirectoryJson(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "IlayForX/1.0 (+https://github.com/ilayforx)")
+            .header("Accept", "application/json")
+            .build()
+        return fxClient.newCall(req).awaitUse { resp ->
+            if (!resp.isSuccessful) error("Directory HTTP ${resp.code}")
+            resp.body.string()
+        }
+    }
+
+    /**
      * Executes [block] against ordered candidate Nitter mirrors, respecting cooldowns and
      * propagating [NitterInteractiveChallengeException] when all mirrors require human verification.
      */
@@ -437,6 +519,11 @@ class PublicFallbackClient(
         autoFallbackMirrors: Boolean,
         block: suspend (candidateBaseUrl: String) -> T,
     ): Result<T> {
+        if (autoFallbackMirrors) {
+            withTimeoutOrNull(DIRECTORY_REFRESH_TIMEOUT_MS) {
+                runSuspendCatching { refreshMirrorDirectoryIfNeeded() }
+            }
+        }
         val candidates = mirrorCoordinator.orderedCandidateUrls(
             customProxyBaseUrl = customProxyBaseUrl,
             autoFallbackEnabled = autoFallbackMirrors,
@@ -941,6 +1028,9 @@ class PublicFallbackClient(
     companion object {
         private const val PUBLIC_HANDLE_CACHE_TTL_MS = 3L * 60 * 1000L
         private const val PUBLIC_PROFILE_CACHE_TTL_MS = 2L * 60 * 1000L
+        private const val DIRECTORY_REFRESH_TTL_MS = 15L * 60L * 1000L
+        private const val DIRECTORY_FAILURE_BACKOFF_MS = 2L * 60L * 1000L
+        private const val DIRECTORY_REFRESH_TIMEOUT_MS = 2_500L
         private val URL_REGEX = Regex("""https?://\S+""")
         private val STATUS_ID_REGEX = Regex("/status/(\\d+)")
     }

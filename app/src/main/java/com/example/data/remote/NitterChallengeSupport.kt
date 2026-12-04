@@ -898,6 +898,261 @@ enum class MirrorHealthStatus {
     INTERACTIVE_REQUIRED,
 }
 
+data class DiscoveredMirrorEntry(
+    val baseUrl: String,
+    val uptimePercent: Double = 0.0,
+    val hasRss: Boolean = false,
+    val latencyMs: Long = Long.MAX_VALUE,
+)
+
+/**
+ * Pure-Kotlin JSON parsers for live public Nitter instance health directories
+ * (`https://status.d420.de/api/v1/instances` and `libredirect/instances/data.json`).
+ * Filters out suspended/defunct hosts (`nitter.net`, `xcancel.com`), bad/unhealthy mirrors,
+ * and onion/i2p addresses, ranking 95%+ uptime RSS-enabled mirrors first.
+ */
+object NitterInstanceDirectoryParser {
+    const val HIGH_UPTIME_THRESHOLD_PERCENT = 95.0
+    const val STATUS_D420_API_URL = "https://status.d420.de/api/v1/instances"
+    const val LIBREDIRECT_INSTANCES_URL =
+        "https://raw.githubusercontent.com/libredirect/instances/main/data.json"
+
+    private val KNOWN_DEFUNCT_HOSTS = setOf(
+        "nitter.net",
+        "xcancel.com",
+    )
+
+    fun isDefunctHost(host: String): Boolean {
+        val clean = host.lowercase(Locale.US).removePrefix("www.")
+        return clean in KNOWN_DEFUNCT_HOSTS || clean.endsWith(".onion") || clean.endsWith(".i2p")
+    }
+
+    fun normalizePublicHttpsMirror(rawUrlOrDomain: String): String? {
+        val trimmed = rawUrlOrDomain.trim().trimEnd('/')
+        if (trimmed.isBlank()) return null
+        val candidate = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val parsed = candidate.toHttpUrlOrNull() ?: return null
+        val host = parsed.host.lowercase(Locale.US)
+        if (host.isBlank() || isDefunctHost(host)) return null
+        return "https://$host"
+    }
+
+    fun parseStatusD420Json(json: String): List<DiscoveredMirrorEntry> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val reader = JsonReader.of(Buffer().writeUtf8(json))
+            reader.isLenient = true
+            val entries = mutableListOf<DiscoveredMirrorEntry>()
+            when (reader.peek()) {
+                JsonReader.Token.BEGIN_ARRAY -> readHostArray(reader, entries)
+                JsonReader.Token.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "hosts", "instances", "data" -> {
+                                if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+                                    readHostArray(reader, entries)
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
+                else -> Unit
+            }
+            dedupeAndRank(entries)
+        }.getOrDefault(emptyList())
+    }
+
+    fun parseLibRedirectJson(json: String): List<DiscoveredMirrorEntry> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val reader = JsonReader.of(Buffer().writeUtf8(json))
+            reader.isLenient = true
+            val entries = mutableListOf<DiscoveredMirrorEntry>()
+            if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() == "nitter" && reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            if (reader.nextName() == "clearnet" && reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+                                reader.beginArray()
+                                while (reader.hasNext()) {
+                                    if (reader.peek() == JsonReader.Token.STRING) {
+                                        val normalized = normalizePublicHttpsMirror(reader.nextString())
+                                        if (normalized != null) {
+                                            entries += DiscoveredMirrorEntry(
+                                                baseUrl = normalized,
+                                                uptimePercent = 0.0,
+                                                hasRss = false,
+                                            )
+                                        }
+                                    } else {
+                                        reader.skipValue()
+                                    }
+                                }
+                                reader.endArray()
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                reader.endObject()
+            }
+            dedupeAndRank(entries)
+        }.getOrDefault(emptyList())
+    }
+
+    fun dedupeAndRank(entries: List<DiscoveredMirrorEntry>): List<DiscoveredMirrorEntry> {
+        val byBase = LinkedHashMap<String, DiscoveredMirrorEntry>()
+        for (entry in entries) {
+            val normalized = normalizePublicHttpsMirror(entry.baseUrl) ?: continue
+            val existing = byBase[normalized]
+            val candidate = entry.copy(baseUrl = normalized)
+            if (existing == null || candidate.uptimePercent > existing.uptimePercent) {
+                byBase[normalized] = candidate
+            }
+        }
+        return byBase.values.sortedWith(
+            compareByDescending<DiscoveredMirrorEntry> { it.uptimePercent >= HIGH_UPTIME_THRESHOLD_PERCENT }
+                .thenByDescending { it.uptimePercent }
+                .thenByDescending { it.hasRss }
+                .thenBy { it.latencyMs }
+        )
+    }
+
+    private fun readHostArray(reader: JsonReader, out: MutableList<DiscoveredMirrorEntry>) {
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                readHostObject(reader)?.let(out::add)
+            } else {
+                reader.skipValue()
+            }
+        }
+        reader.endArray()
+    }
+
+    private fun readHostObject(reader: JsonReader): DiscoveredMirrorEntry? {
+        var domain = ""
+        var healthy = true
+        var isBadHost = false
+        var hasRss = false
+        var uptime: Double? = null
+        var uptime30d: Double? = null
+        var uptimeAll: Double? = null
+        var latencyMs = Long.MAX_VALUE
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "domain", "host", "url", "instance" -> {
+                    if (reader.peek() == JsonReader.Token.STRING) {
+                        val v = reader.nextString().trim()
+                        if (v.isNotBlank()) domain = v
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                "healthy" -> {
+                    healthy = readLenientBoolean(reader, defaultValue = true)
+                }
+                "status" -> {
+                    if (reader.peek() == JsonReader.Token.STRING) {
+                        val s = reader.nextString().trim().lowercase(Locale.US)
+                        if (s.isNotBlank() && s !in setOf("up", "healthy", "ok", "online")) {
+                            healthy = false
+                        }
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                "is_bad_host", "bad_host" -> {
+                    isBadHost = readLenientBoolean(reader, defaultValue = false)
+                }
+                "rss" -> {
+                    hasRss = readLenientBoolean(reader, defaultValue = false)
+                }
+                "uptime", "uptime_percentage", "uptime_3h" -> {
+                    readPercentNumber(reader)?.let { uptime = it }
+                }
+                "uptime_30d", "uptime30d" -> {
+                    readPercentNumber(reader)?.let { uptime30d = it }
+                }
+                "uptime_all", "uptimeAll" -> {
+                    readPercentNumber(reader)?.let { uptimeAll = it }
+                }
+                "ping", "latency", "response_time", "ping_avg" -> {
+                    readLongNumber(reader)?.let { latencyMs = it.coerceAtLeast(1L) }
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+
+        if (!healthy || isBadHost) return null
+        val normalized = normalizePublicHttpsMirror(domain) ?: return null
+        val effectiveUptime = uptime30d ?: uptime ?: uptimeAll ?: 0.0
+        return DiscoveredMirrorEntry(
+            baseUrl = normalized,
+            uptimePercent = effectiveUptime.coerceIn(0.0, 100.0),
+            hasRss = hasRss,
+            latencyMs = latencyMs,
+        )
+    }
+
+    private fun readLenientBoolean(reader: JsonReader, defaultValue: Boolean): Boolean =
+        when (reader.peek()) {
+            JsonReader.Token.BOOLEAN -> reader.nextBoolean()
+            JsonReader.Token.NUMBER -> reader.nextInt() != 0
+            JsonReader.Token.STRING -> reader.nextString().trim().equals("true", ignoreCase = true)
+            else -> {
+                reader.skipValue()
+                defaultValue
+            }
+        }
+
+    private fun readPercentNumber(reader: JsonReader): Double? =
+        when (reader.peek()) {
+            JsonReader.Token.NUMBER -> {
+                val raw = reader.nextDouble()
+                if (raw > 0.0 && raw <= 1.0) raw * 100.0 else raw
+            }
+            JsonReader.Token.STRING -> {
+                val raw = reader.nextString().trim().removeSuffix("%").toDoubleOrNull()
+                if (raw != null && raw > 0.0 && raw <= 1.0) raw * 100.0 else raw
+            }
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+
+    private fun readLongNumber(reader: JsonReader): Long? =
+        when (reader.peek()) {
+            JsonReader.Token.NUMBER -> reader.nextDouble().toLong()
+            JsonReader.Token.STRING -> reader.nextString().trim().removeSuffix("ms").toDoubleOrNull()?.toLong()
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+}
+
 data class MirrorHealthRecord(
     val baseUrl: String,
     val status: MirrorHealthStatus = MirrorHealthStatus.HEALTHY,
@@ -906,16 +1161,29 @@ data class MirrorHealthRecord(
 )
 
 /**
- * Coordinates mirror selection, health cooldowns, and auto-fallback across curated Nitter mirrors.
+ * Coordinates mirror selection, health cooldowns, live directory discovery (95%+ uptime mirrors
+ * from `status.d420.de` / `libredirect`), and auto-fallback across curated Nitter mirrors.
  */
 class NitterMirrorCoordinator {
     private val stateByHost = ConcurrentHashMap<String, MirrorHealthRecord>()
+
+    @Volatile
+    private var discoveredMirrors: List<DiscoveredMirrorEntry> = emptyList()
 
     private val _activeMirrorBaseUrl = MutableStateFlow(NitterHtmlParser.DEFAULT_NITTER_BASE_URL)
     val activeMirrorBaseUrl: StateFlow<String> = _activeMirrorBaseUrl.asStateFlow()
 
     private val _cooldownMirrorCount = MutableStateFlow(0)
     val cooldownMirrorCount: StateFlow<Int> = _cooldownMirrorCount.asStateFlow()
+
+    private val _discoveredMirrorCount = MutableStateFlow(0)
+    val discoveredMirrorCount: StateFlow<Int> = _discoveredMirrorCount.asStateFlow()
+
+    fun updateDiscoveredMirrors(entries: List<DiscoveredMirrorEntry>) {
+        val ranked = NitterInstanceDirectoryParser.dedupeAndRank(entries)
+        discoveredMirrors = ranked
+        _discoveredMirrorCount.value = ranked.size
+    }
 
     fun orderedCandidateUrls(
         customProxyBaseUrl: String,
@@ -927,12 +1195,34 @@ class NitterMirrorCoordinator {
             return listOf(primary)
         }
 
+        val hasCustomPin = customProxyBaseUrl.trim().isNotBlank()
+        val liveMirrors = discoveredMirrors
+        val highUptimeLive = liveMirrors.filter {
+            it.uptimePercent >= NitterInstanceDirectoryParser.HIGH_UPTIME_THRESHOLD_PERCENT
+        }
+        val otherLive = liveMirrors.filter {
+            it.uptimePercent < NitterInstanceDirectoryParser.HIGH_UPTIME_THRESHOLD_PERCENT
+        }
+
         val pool = LinkedHashSet<String>()
-        val sticky = _activeMirrorBaseUrl.value.takeIf { it.isNotBlank() }
-        // Only lead with sticky mirror if user didn't pin a distinct custom URL or if sticky matches custom or primary failed
+        if (hasCustomPin && isEligible(primary, nowMs)) {
+            pool.add(primary)
+        }
+
+        val sticky = _activeMirrorBaseUrl.value.takeIf {
+            it.isNotBlank() && !NitterInstanceDirectoryParser.isDefunctHost(hostOf(it))
+        }
         if (sticky != null && isEligible(sticky, nowMs)) {
             pool.add(sticky)
         }
+
+        // Prioritize live 95%+ uptime mirrors verified by status.d420.de
+        for (entry in highUptimeLive) {
+            if (isEligible(entry.baseUrl, nowMs)) {
+                pool.add(entry.baseUrl)
+            }
+        }
+
         if (isEligible(primary, nowMs)) {
             pool.add(primary)
         }
@@ -941,10 +1231,16 @@ class NitterMirrorCoordinator {
                 pool.add(mirror)
             }
         }
+        for (entry in otherLive) {
+            if (isEligible(entry.baseUrl, nowMs)) {
+                pool.add(entry.baseUrl)
+            }
+        }
 
-        // If every mirror is currently in cooldown or marked interactive, keep primary + defaults as fallback tail
+        // If every mirror is currently in cooldown or marked interactive, keep primary + discovered + defaults as fallback tail
         if (pool.isEmpty()) {
             pool.add(primary)
+            liveMirrors.forEach { pool.add(it.baseUrl) }
             DEFAULT_MIRRORS.forEach { pool.add(it) }
         }
         return pool.toList()
@@ -988,7 +1284,7 @@ class NitterMirrorCoordinator {
             lastReason = reason,
         )
         if (_activeMirrorBaseUrl.value == normalized) {
-            val nextHealthy = DEFAULT_MIRRORS.firstOrNull { it != normalized && isEligible(it, nowMs) }
+            val nextHealthy = findNextHealthyMirror(excluding = normalized, nowMs = nowMs)
             if (nextHealthy != null) {
                 _activeMirrorBaseUrl.value = nextHealthy
             }
@@ -1011,7 +1307,7 @@ class NitterMirrorCoordinator {
             lastReason = reason,
         )
         if (_activeMirrorBaseUrl.value == normalized) {
-            val nextHealthy = DEFAULT_MIRRORS.firstOrNull { it != normalized && isEligible(it, nowMs) }
+            val nextHealthy = findNextHealthyMirror(excluding = normalized, nowMs = nowMs)
             if (nextHealthy != null) {
                 _activeMirrorBaseUrl.value = nextHealthy
             }
@@ -1042,6 +1338,12 @@ class NitterMirrorCoordinator {
         }
     }
 
+    private fun findNextHealthyMirror(excluding: String, nowMs: Long): String? =
+        discoveredMirrors
+            .map { it.baseUrl }
+            .firstOrNull { it != excluding && isEligible(it, nowMs) }
+            ?: DEFAULT_MIRRORS.firstOrNull { it != excluding && isEligible(it, nowMs) }
+
     private fun isEligible(baseUrl: String, nowMs: Long): Boolean {
         val rec = stateByHost[hostOf(baseUrl)] ?: return true
         return rec.status == MirrorHealthStatus.HEALTHY || rec.cooldownUntilMs <= nowMs
@@ -1059,10 +1361,13 @@ class NitterMirrorCoordinator {
     companion object {
         val DEFAULT_MIRRORS: List<String> = listOf(
             "https://nitter.netbub.com",
-            "https://xcancel.com",
             "https://nitter.poast.org",
             "https://nitter.privacyredirect.com",
             "https://nitter.tiekoetter.com",
+            "https://nuku.trabun.org",
+            "https://nitter.catsarch.com",
+            "https://nitter.kareem.one",
+            "https://twiiit.com",
             "https://lightbrd.com",
         )
         const val DEFAULT_FAILURE_COOLDOWN_MS = 90_000L

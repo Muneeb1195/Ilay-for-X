@@ -74,6 +74,7 @@ fun IlayTexturePlayerSurface(
     player: Player,
     resizeMode: Int,
     modifier: Modifier = Modifier,
+    keepScreenOn: Boolean = false,
 ) {
     AndroidView(
         factory = { ctx ->
@@ -86,6 +87,7 @@ fun IlayTexturePlayerSurface(
                 )
                 useController = false
                 this.resizeMode = resizeMode
+                this.keepScreenOn = keepScreenOn
                 this.player = player
             }
         },
@@ -96,8 +98,12 @@ fun IlayTexturePlayerSurface(
             if (playerView.resizeMode != resizeMode) {
                 playerView.resizeMode = resizeMode
             }
+            if (playerView.keepScreenOn != keepScreenOn) {
+                playerView.keepScreenOn = keepScreenOn
+            }
         },
         onRelease = { playerView ->
+            playerView.keepScreenOn = false
             playerView.player = null
         },
         modifier = modifier,

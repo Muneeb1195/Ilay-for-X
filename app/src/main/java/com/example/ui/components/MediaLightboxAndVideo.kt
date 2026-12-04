@@ -902,6 +902,7 @@ private fun LightboxVideoPage(
     var videoFailed by remember(media.id) { mutableStateOf(false) }
     var errorDetail by remember(media.id) { mutableStateOf<String?>(null) }
     var isPlaying by remember(media.id) { mutableStateOf(true) }
+    var isPlayerActivelyPlaying by remember(media.id) { mutableStateOf(false) }
     var hasCompleted by remember(media.id) { mutableStateOf(false) }
     var isMuted by remember(media.id) { mutableStateOf(media.type == MediaType.GIF) }
     var playbackSpeedIndex by remember(media.id) { mutableIntStateOf(0) }
@@ -951,6 +952,7 @@ private fun LightboxVideoPage(
             val pos = player.currentPosition
             if (pos > 0L) currentPositionMs = pos
             player.playWhenReady = false
+            isPlayerActivelyPlaying = false
         }
     }
 
@@ -994,6 +996,7 @@ private fun LightboxVideoPage(
                         isBuffering = false
                         if (media.type != MediaType.GIF) {
                             isPlaying = false
+                            isPlayerActivelyPlaying = false
                             hasCompleted = true
                             val d = player.duration
                             if (d > 0L && d != androidx.media3.common.C.TIME_UNSET) {
@@ -1012,6 +1015,7 @@ private fun LightboxVideoPage(
             }
 
             override fun onIsPlayingChanged(playingNow: Boolean) {
+                isPlayerActivelyPlaying = playingNow && latestIsActive
                 if (latestIsActive && !isScrubbing && !hasCompleted) {
                     isPlaying = playingNow || player.playWhenReady
                 }
@@ -1021,6 +1025,7 @@ private fun LightboxVideoPage(
                 isBuffering = false
                 videoFailed = true
                 isPlaying = false
+                isPlayerActivelyPlaying = false
                 errorDetail = error.errorCodeName
             }
         }
@@ -1032,6 +1037,7 @@ private fun LightboxVideoPage(
                 if (pos > 0L) currentPositionMs = pos
                 player.playWhenReady = false
                 isPlaying = false
+                isPlayerActivelyPlaying = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1130,9 +1136,14 @@ private fun LightboxVideoPage(
         contentAlignment = Alignment.Center,
     ) {
         if (!videoFailed && normalizedVideoUrl.isNotBlank()) {
+            val shouldKeepScreenOn = media.type == MediaType.VIDEO &&
+                isActivePage &&
+                !hasCompleted &&
+                (isPlayerActivelyPlaying || (isPlaying && isBuffering))
             IlayTexturePlayerSurface(
                 player = player,
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                keepScreenOn = shouldKeepScreenOn,
                 modifier = Modifier
                     .fillMaxSize()
                     .clipToBounds(),

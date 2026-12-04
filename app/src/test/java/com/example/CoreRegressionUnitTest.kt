@@ -9,6 +9,7 @@ import com.example.data.remote.NitterChallengeClassifier
 import com.example.data.remote.NitterChallengeDetection
 import com.example.data.remote.NitterCookieStore
 import com.example.data.remote.NitterHtmlParser
+import com.example.data.remote.NitterInstanceDirectoryParser
 import com.example.data.remote.NitterMirrorCoordinator
 import com.example.data.repository.BookmarkRepository
 import com.example.domain.model.Tweet
@@ -418,5 +419,98 @@ class CoreRegressionUnitTest {
         )
         assertNotNull(solution)
         assertTrue(solution!!.hashHex.startsWith("000"))
+    }
+
+    @Test
+    fun `NitterInstanceDirectoryParser filters defunct or unhealthy hosts and ranks 95 percent uptime RSS mirrors first`() {
+        val statusJson = """
+            {
+              "hosts": [
+                {"domain": "xcancel.com", "healthy": true, "is_bad_host": false, "rss": true, "uptime": 99.9, "ping": 50},
+                {"domain": "nitter.net", "healthy": true, "is_bad_host": false, "rss": true, "uptime": 99.0, "ping": 40},
+                {"domain": "bad.nitter.example", "healthy": false, "is_bad_host": false, "rss": true, "uptime": 98.0, "ping": 20},
+                {"domain": "flagged.nitter.example", "healthy": true, "is_bad_host": true, "rss": true, "uptime": 97.5, "ping": 25},
+                {"domain": "nitter3456.onion", "healthy": true, "is_bad_host": false, "rss": true, "uptime": 99.0, "ping": 30},
+                {"domain": "slow96.nitter.example", "healthy": true, "is_bad_host": false, "rss": false, "uptime": "96.2%", "ping": 180},
+                {"domain": "fast99.nitter.example", "healthy": true, "is_bad_host": false, "rss": true, "uptime_30d": 0.992, "ping": 65},
+                {"domain": "mid82.nitter.example", "healthy": true, "is_bad_host": false, "rss": true, "uptime": 82.0, "ping": 15}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = NitterInstanceDirectoryParser.parseStatusD420Json(statusJson)
+        assertEquals(
+            listOf(
+                "https://fast99.nitter.example",
+                "https://slow96.nitter.example",
+                "https://mid82.nitter.example",
+            ),
+            parsed.map { it.baseUrl },
+        )
+        assertEquals(99.2, parsed.first().uptimePercent, 0.05)
+        assertTrue(parsed.first().hasRss)
+
+        val libRedirectJson = """
+            {
+              "nitter": {
+                "clearnet": [
+                  "https://xcancel.com",
+                  "https://nitter.net/",
+                  "https://nitter.poast.org/",
+                  "https://nitter.tiekoetter.com"
+                ],
+                "tor": ["http://example.onion"]
+              }
+            }
+        """.trimIndent()
+        val libParsed = NitterInstanceDirectoryParser.parseLibRedirectJson(libRedirectJson)
+        assertEquals(
+            listOf("https://nitter.poast.org", "https://nitter.tiekoetter.com"),
+            libParsed.map { it.baseUrl },
+        )
+    }
+
+    @Test
+    fun `NitterMirrorCoordinator prioritizes discovered 95 percent uptime mirrors and preserves custom pin`() {
+        val coordinator = NitterMirrorCoordinator()
+        val now = 1_700_000_000_000L
+
+        // Static default pool should exclude defunct xcancel.com
+        assertFalse(NitterMirrorCoordinator.DEFAULT_MIRRORS.contains("https://xcancel.com"))
+
+        val discovered = NitterInstanceDirectoryParser.parseStatusD420Json(
+            """
+            {
+              "hosts": [
+                {"domain": "nitter.tiekoetter.com", "healthy": true, "rss": true, "uptime": 99.4, "ping": 45},
+                {"domain": "nitter.poast.org", "healthy": true, "rss": true, "uptime": 97.1, "ping": 80},
+                {"domain": "flaky.mirror.org", "healthy": true, "rss": false, "uptime": 74.0, "ping": 25}
+              ]
+            }
+            """.trimIndent()
+        )
+        coordinator.updateDiscoveredMirrors(discovered)
+        assertEquals(3, coordinator.discoveredMirrorCount.value)
+
+        // With no custom URL, sticky active default stays eligible, followed by 95%+ discovered mirrors before <95% mirrors
+        val autoOrdered = coordinator.orderedCandidateUrls(
+            customProxyBaseUrl = "",
+            autoFallbackEnabled = true,
+            nowMs = now,
+        )
+        assertTrue(autoOrdered.indexOf("https://nitter.tiekoetter.com") < autoOrdered.indexOf("https://flaky.mirror.org"))
+        assertTrue(autoOrdered.indexOf("https://nitter.poast.org") < autoOrdered.indexOf("https://flaky.mirror.org"))
+
+        // If default fails, next healthy mirror rotates to top discovered 95%+ mirror
+        coordinator.markTemporaryFailure("https://nitter.netbub.com", "Timeout", nowMs = now)
+        assertEquals("https://nitter.tiekoetter.com", coordinator.activeMirrorBaseUrl.value)
+
+        // When user explicitly pins a custom mirror, it stays first even when live mirrors exist
+        val customOrdered = coordinator.orderedCandidateUrls(
+            customProxyBaseUrl = "https://custom.nitter.my",
+            autoFallbackEnabled = true,
+            nowMs = now,
+        )
+        assertEquals("https://custom.nitter.my", customOrdered.first())
     }
 }
