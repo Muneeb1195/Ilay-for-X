@@ -121,8 +121,8 @@ fun rememberIlayChromeState(): IlayChromeState {
     return remember(distancePx) { IlayChromeState(distancePx) }
 }
 
-data class FloatingNavItem(
-    val route: String,
+data class FloatingNavItem<T>(
+    val route: T,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
@@ -137,11 +137,11 @@ data class FloatingNavItem(
  * - Collapses downward on scroll down and springs back on scroll up, respecting WindowInsets.navigationBars.
  */
 @Composable
-fun IlayFloatingBottomBar(
-    items: List<FloatingNavItem>,
-    currentRoute: String?,
+fun <T> IlayFloatingBottomBar(
+    items: List<FloatingNavItem<T>>,
+    currentDestination: T?,
     collapseProgress: Float,
-    onSelect: (String) -> Unit,
+    onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val animatedCollapse by animateFloatAsState(
@@ -181,7 +181,7 @@ fun IlayFloatingBottomBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEach { item ->
-                    val isSelected = currentRoute == item.route
+                    val isSelected = currentDestination == item.route
                     val pillColor by animateColorAsState(
                         targetValue = if (isSelected) {
                             MaterialTheme.colorScheme.primaryContainer

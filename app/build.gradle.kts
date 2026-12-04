@@ -1,6 +1,7 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
+  alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
 }
@@ -111,6 +112,7 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.kotlinx.serialization.core)
   implementation(libs.moshi)
   implementation(libs.okhttp)
   testImplementation(libs.androidx.compose.ui.test.junit4)

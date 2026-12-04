@@ -27,7 +27,7 @@ import java.io.File
  * Advanced Coil 3 disk + memory caching configuration for Ilay for X:
  * - Uses a cache-free OkHttpClient derived from AppContainer's HTTP/2 pool so Coil's own
  *   DiskCache is the single authoritative disk store (avoiding double disk writes & eviction thrash).
- * - Persists up to 250 MB (adaptive 5% free-space quota, minimum 64 MB) on disk across restarts.
+ * - Persists up to 100 MB (adaptive 5% free-space quota, minimum 64 MB) on disk across restarts.
  * - Normalizes media URLs into deterministic cache keys so scrolling up/down or revisiting posts
  *   serves straight from memory/disk with zero redundant network downloads.
  * - Prefetches upcoming timeline cards & avatars ahead of scroll position to keep perceived load < 1s.
@@ -35,8 +35,8 @@ import java.io.File
 object IlayImageCache {
 
     private const val DISK_CACHE_DIR_NAME = "ilay_image_disk_cache"
-    private const val DISK_CACHE_MIN_BYTES = 64L * 1024L * 1024L
-    private const val DISK_CACHE_MAX_BYTES = 250L * 1024L * 1024L
+    const val DISK_CACHE_MIN_BYTES = 64L * 1024L * 1024L
+    const val DISK_CACHE_MAX_BYTES = 100L * 1024L * 1024L
     private const val DISK_CACHE_PERCENT = 0.05
     private const val MEMORY_CACHE_PERCENT = 0.25
 

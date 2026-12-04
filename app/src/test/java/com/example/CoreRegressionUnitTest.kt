@@ -3,6 +3,7 @@ package com.example
 import com.example.data.local.BookmarkDao
 import com.example.data.local.BookmarkEntity
 import com.example.data.remote.AnubisChallengeSolver
+import com.example.data.remote.IlayImageCache
 import com.example.data.remote.IlayMediaCache
 import com.example.data.remote.MirrorHealthStatus
 import com.example.data.remote.NitterChallengeClassifier
@@ -164,6 +165,16 @@ class CoreRegressionUnitTest {
             IlayMediaCache.normalizeMediaStreamUrl("https://video.twimg.com/ext_tw_video/456/pu/pl/master.m3u8"),
         )
         assertEquals("", IlayMediaCache.normalizeMediaStreamUrl("   "))
+    }
+
+    @Test
+    fun `IlayImageCache enforces 100 MB disk cache limit and canonicalizes urls`() {
+        assertEquals(100L * 1024L * 1024L, IlayImageCache.DISK_CACHE_MAX_BYTES)
+        assertEquals(64L * 1024L * 1024L, IlayImageCache.DISK_CACHE_MIN_BYTES)
+        assertEquals(
+            "https://pbs.twimg.com/media/abc.jpg?format=jpg&name=small",
+            IlayImageCache.canonicalKey("http://pbs.twimg.com/media/abc.jpg?utm_source=test&name=small&format=jpg&s=20"),
+        )
     }
 
     @Test

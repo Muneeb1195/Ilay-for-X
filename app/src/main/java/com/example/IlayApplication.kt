@@ -130,7 +130,7 @@ class IlayApplication : Application(), SingletonImageLoader.Factory {
     }
 
     /**
-     * Builds the app-wide Coil 3 ImageLoader backed by a dedicated 64-250 MB disk cache,
+     * Builds the app-wide Coil 3 ImageLoader backed by a dedicated 64-100 MB disk cache,
      * 25% RAM strong+weak memory cache, canonical URL keying, and a cacheless OkHttpClient
      * sharing AppContainer's HTTP/2 connection pool to prevent double disk writes.
      */
