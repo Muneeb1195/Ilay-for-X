@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
@@ -64,10 +65,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.local.AccountEntity
 import com.example.ui.components.InAppCustomTabsLauncher
 import com.example.ui.components.ManagedWebView
+import com.example.ui.components.SessionCredentialsDialog
+import com.example.ui.components.SessionCredentialsHelper
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WebViewLifecycleSupport
 import com.example.ui.components.rememberManagedWebViewState
@@ -82,6 +87,10 @@ fun AccountSwitcherSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeAccount = remember(accounts) { accounts.firstOrNull { it.isActive } }
+    val hasActiveCredentials = SessionCredentialsHelper.hasValidCredentials(activeAccount)
+    var showSessionCredentials by remember { mutableStateOf(false) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -176,6 +185,24 @@ fun AccountSwitcherSheet(
                 }
             }
 
+            if (hasActiveCredentials && activeAccount != null) {
+                FilledTonalButton(
+                    onClick = { showSessionCredentials = true },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("account_sheet_session_credentials_button"),
+                ) {
+                    Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.session_credentials_cta),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
             Button(
                 onClick = {
                     onDismiss()
@@ -192,6 +219,13 @@ fun AccountSwitcherSheet(
                 Text("Add X Account", style = MaterialTheme.typography.labelLarge)
             }
         }
+    }
+
+    if (showSessionCredentials && activeAccount != null && hasActiveCredentials) {
+        SessionCredentialsDialog(
+            account = activeAccount,
+            onDismiss = { showSessionCredentials = false },
+        )
     }
 }
 

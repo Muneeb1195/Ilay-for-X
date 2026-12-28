@@ -148,4 +148,18 @@
     <string name="update_settings_download_apk_cta">Download APK</string>
     <string name="update_settings_open_release_cta">Open Release</string>
     <string name="update_settings_release_notes_cta">Release Notes</string>
+    <string name="session_credentials_cta">Session Cookies &amp; Tokens</string>
+    <string name="session_credentials_title">Session Credentials</string>
+    <string name="session_credentials_warning">Keep these values private. Anyone with your auth_token and ct0 cookies can access your X account. Copied values are flagged as sensitive on Android.</string>
+    <string name="session_credentials_cookie_header_label">Cookie Header</string>
+    <string name="session_credentials_auth_token_label">Auth Token (auth_token)</string>
+    <string name="session_credentials_csrf_token_label">CSRF Token (ct0)</string>
+    <string name="session_credentials_reveal">Reveal values</string>
+    <string name="session_credentials_hide">Hide values</string>
+    <string name="session_credentials_done">Done</string>
+    <string name="session_credentials_copied_notice">Copied %1$s to clipboard</string>
+    <string name="cd_copy_cookie_header">Copy Cookie header</string>
+    <string name="cd_copy_auth_token">Copy auth_token</string>
+    <string name="cd_copy_csrf_token">Copy ct0 CSRF token</string>
+    <string name="cd_close_session_credentials">Close session credentials</string>
 </resources>

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
@@ -94,6 +95,8 @@ import com.example.domain.model.SwipeAction
 import com.example.ui.components.AppUpdateSettingsCard
 import com.example.ui.components.DefaultLinkHandlerHelper
 import com.example.ui.components.IlayLoadingIndicator
+import com.example.ui.components.SessionCredentialsDialog
+import com.example.ui.components.SessionCredentialsHelper
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 
@@ -889,6 +892,9 @@ private fun AccountsCard(
     accountCount: Int,
     onOpenAccountSwitcher: () -> Unit,
 ) {
+    var showSessionCredentials by remember { mutableStateOf(false) }
+    val hasCredentials = SessionCredentialsHelper.hasValidCredentials(activeAccount)
+
     SettingsSectionCard(title = "Accounts", icon = Icons.Outlined.AccountCircle) {
         Text(
             text = if (activeAccount != null) {
@@ -911,6 +917,27 @@ private fun AccountsCard(
             Spacer(Modifier.width(8.dp))
             Text("Manage Accounts")
         }
+        if (hasCredentials && activeAccount != null) {
+            OutlinedButton(
+                onClick = { showSessionCredentials = true },
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_session_credentials_button"),
+            ) {
+                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.session_credentials_cta))
+            }
+        }
+    }
+
+    if (showSessionCredentials && activeAccount != null && hasCredentials) {
+        SessionCredentialsDialog(
+            account = activeAccount,
+            onDismiss = { showSessionCredentials = false },
+        )
     }
 }
 
